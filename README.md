@@ -59,7 +59,8 @@ Docker) is the base; everything below is the agreed POC shape.
 ## Run locally (POC, no Docker)
 
 Requirements: Python 3.12+, Node 18+ (only to build the React page),
-an OpenAI API key, and expression model weights (below).
+and an OpenAI API key. Expression model weights download automatically
+on first use (below) — no manual model hunting.
 
 ```bash
 cp .env.example .env        # set OPENAI_API_KEY; SQLite is the default DB
@@ -84,21 +85,40 @@ at `models/expression.pt` (or set `YOLO_MODEL_PATH`). A general
 object-detection model will not work, and the classifier receives the
 whole (downscaled) camera frame, so framing should match training.
 
-Without weights the app still runs: chat works, and expression analysis
-returns a clear 503 explaining what's missing. Predictions are never
-faked.
+**First run downloads them for you.** If the weights file is missing, the
+first expression analysis fetches the pinned default model (below),
+verifies its SHA256, and saves it to `models/expression.pt` (git-ignored,
+~11 MB). To fetch explicitly during setup instead:
+`python scripts/download_model.py`. To opt out (offline, or you supply
+your own weights): `AUTO_DOWNLOAD_MODEL=false`. Without weights the app
+still runs: chat works, and expression analysis returns a clear 503.
+Predictions are never faked.
 
-Options to obtain weights:
+Default model: `weights/modelA_yolo11s_96.pt` from
+[reskyayu/fer2013-yolo11s-ensemble](https://huggingface.co/reskyayu/fer2013-yolo11s-ensemble)
+on Hugging Face — a YOLO11s classification checkpoint trained on FER2013
+at 96px (one half of a two-model ensemble reporting 70.41% top-1 on the
+FER2013 test set; expect somewhat less from this single checkpoint).
+Classes: angry, disgust, fear, happy, neutral, sad, surprise — matching
+`TRIGGER_EXPRESSIONS` defaults. The publisher states no explicit license
+for the weights, and Ultralytics YOLO is AGPL-3.0, so treat this default
+as personal-POC only.
+
+Safety note: `.pt` weights are pickle-based and loading them can execute
+code. That is why the download is pinned to an exact URL + SHA256 in
+`app/model_download.py` and verified before use, and why you should only
+ever point `YOLO_MODEL_PATH`/`YOLO_MODEL_URL` at sources you trust.
+
+Replacing the model later:
 
 1. **Train your own** (recommended for label control): fine-tune a small
    YOLO classification model (e.g. `yolo11n-cls`) with Ultralytics on a
    facial-expression dataset such as FER2013 or AffectNet, with class
-   names matching `TRIGGER_EXPRESSIONS` (anger, sad, fear, disgust,
-   surprise, happy, neutral). CPU inference with a nano model at ~1 fps
-   is comfortable.
-2. **Use a published community model** trained for expression
-   classification, checking its license and label names first; adjust
-   `TRIGGER_EXPRESSIONS` to its labels.
+   names matching `TRIGGER_EXPRESSIONS`. CPU inference with a nano/small
+   model at ~1 fps is comfortable. Point `YOLO_MODEL_PATH` at it and set
+   `AUTO_DOWNLOAD_MODEL=false` (or `YOLO_MODEL_SHA256` to its hash).
+2. **Use another published community model**, checking license and label
+   names first; set `YOLO_MODEL_URL` + `YOLO_MODEL_SHA256` to pin it.
 3. **Fallback classifier architecture** (future work, not in POC): YOLO
    face detection + a separate emotion classifier (e.g. HSEmotion/FER)
    on the cropped face. This usually beats whole-frame classification
