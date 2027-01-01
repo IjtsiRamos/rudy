@@ -30,9 +30,9 @@
     <div id="messages" aria-live="polite"></div>
     <form id="chat"><input id="message" maxlength="2000" required aria-label="Message"><button>Send</button></form>
     <h2>Expression check-in</h2>
-    <p>Camera access is optional. A snapshot is analyzed only when you press Check expression; predictions may be inaccurate.</p>
+    <p>Camera access is optional and opt-in. While the camera runs, a small frame is analyzed about once a second locally; images are never saved or sent to OpenAI, only expression numbers are stored. Predictions may be inaccurate. (This is the no-build fallback page; the React app in frontend/ is the main UI.)</p>
     <button id="camera">Start camera</button>
-    <button id="capture" disabled>Check expression</button>
+    <button id="capture" disabled>Check expression now</button> <span id="prediction" aria-live="polite"></span>
     <button id="stop" disabled>Stop camera</button>
     <video id="video" autoplay playsinline muted></video>
     <h2>Personal context</h2>
@@ -44,7 +44,7 @@
   </main>
   <script>
     const $ = id => document.getElementById(id);
-    let stream;
+    let stream; let timer; let busy = false;
     async function api(path, options = {}) {
       const response = await fetch(path, options);
       const data = await response.json();
@@ -75,6 +75,7 @@
       };
     }
     function stopCamera() {
+      if (timer) clearInterval(timer); timer = null;
       if (stream) stream.getTracks().forEach(track => track.stop());
       stream = null; $("video").srcObject = null; $("capture").disabled = true; $("stop").disabled = true;
     }
@@ -102,24 +103,30 @@
       try {
         stopCamera(); stream = await navigator.mediaDevices.getUserMedia({video: true, audio: false});
         $("video").srcObject = stream; $("capture").disabled = false; $("stop").disabled = false;
+        timer = setInterval(() => analyze(false), 1000);
       } catch (error) { showError(error); }
     };
     $("stop").onclick = stopCamera;
-    $("capture").onclick = async () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = $("video").videoWidth; canvas.height = $("video").videoHeight;
-      if (!canvas.width || !canvas.height) { showError(new Error("Camera is not ready")); return; }
-      canvas.getContext("2d").drawImage($("video"), 0, 0);
-      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", .8));
-      if (!blob) { showError(new Error("Could not capture image")); return; }
-      $("capture").disabled = true;
+    async function analyze(manual) {
+      if (busy || !$("video").videoWidth) return;
+      busy = true;
       try {
-        const result = await api("/api/expression", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: blob});
-        await load();
-        $("status").textContent = `Prediction: ${result.expression} (${Math.round(result.confidence * 100)}%)`;
-      } catch (error) { showError(error); }
-      finally { $("capture").disabled = !stream; }
-    };
+        const canvas = document.createElement("canvas");
+        canvas.width = 320;
+        canvas.height = Math.round($("video").videoHeight / $("video").videoWidth * 320);
+        canvas.getContext("2d").drawImage($("video"), 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", .8));
+        if (!blob) return;
+        const result = await api("/api/expression" + (manual ? "?manual=true" : ""),
+          {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: blob});
+        $("prediction").textContent =
+          `Prediction: ${result.expression} (${Math.round(result.confidence * 100)}%)` +
+          (result.triggered ? " — Rudy checked in." : "");
+        if (result.response) await load();
+      } catch (error) { showError(error); if (!manual) stopCamera(); }
+      finally { busy = false; }
+    }
+    $("capture").onclick = () => analyze(true);
     load().catch(() => {});
   </script>
 </body>

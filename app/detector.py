@@ -8,11 +8,23 @@ from PIL import Image, UnidentifiedImageError
 
 @lru_cache(maxsize=1)
 def model():
-    from ultralytics import YOLO
-
-    path = Path(os.environ.get("YOLO_MODEL_PATH", ""))
+    path = Path(os.environ.get("YOLO_MODEL_PATH", "models/expression.pt"))
     if not path.is_file():
-        raise RuntimeError("Configure YOLO_MODEL_PATH with a local expression classification model")
+        # Graceful degradation: chat keeps working; expression analysis
+        # reports clearly instead of faking a prediction. See README
+        # "Expression model weights" for how to obtain/train weights.
+        raise RuntimeError(
+            f"Expression model weights not found at {path}. "
+            "Set YOLO_MODEL_PATH to a YOLO classification model trained on "
+            "facial expressions (see README). Chat still works without it."
+        )
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:
+        raise RuntimeError(
+            "ultralytics is not installed; install project dependencies "
+            "to enable expression analysis. Chat still works without it."
+        ) from exc
     return YOLO(str(path))
 
 
