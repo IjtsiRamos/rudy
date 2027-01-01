@@ -542,7 +542,7 @@
             <div class="spacer"></div>
             <span class="pill">🔒 frames never saved</span>
           </div>
-          <p class="privacy-note">A small frame is analyzed about once a second on this machine, and Rudy may glance at one while you chat. Images are never saved or sent to OpenAI — only expression labels and numbers. Predictions can be wrong; Rudy knows that.</p>
+          <p class="privacy-note">A small frame is analyzed a few times a second on this machine, and Rudy may glance at one while you chat. Images are never saved or sent to OpenAI — only expression labels and numbers. Predictions can be wrong; Rudy knows that.</p>
         </section>
 
         <details class="card settings">
@@ -586,7 +586,7 @@
 
     let authMode = "login", stream = null, timer = null, busy = false, cameraStarted = false, cameraStarting = false, moodTimer = null;
     let errorStreak = 0;
-    const smooth = {expression:null, confidence:0, candidate:null, count:0};
+    const smooth = {probs:null}; let checkinPoll = null;
     const checkIns = new Set();
     const replyNotes = new Map();
     let shownMessages = [], pendingText = null;
@@ -657,8 +657,8 @@
       const video = $("video");
       if (!stream || !video.videoWidth) return null;
       const canvas = document.createElement("canvas");
-      canvas.width = 640;
-      canvas.height = Math.round(video.videoHeight / video.videoWidth * 640);
+      canvas.width = 512;
+      canvas.height = Math.round(video.videoHeight / video.videoWidth * 512);
       canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
       return canvas;
     }
@@ -736,43 +736,48 @@
       try {
         const canvas = captureFrame();
         if (!canvas) return;
-        const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", .8));
+        const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", .72));
         if (!blob) return;
         const result = await api("/api/expression" + (manual ? "?manual=true" : ""),
           {method:"POST", headers:{"Content-Type":"image/jpeg"}, body:blob});
         errorStreak = 0; setCameraUI("live", "");
         if (result.face_found === false) {
-          smooth.expression = null; smooth.confidence = 0; smooth.candidate = null; smooth.count = 0;
+          smooth.probs = null;
           $("chip-label").textContent = "no face";
           $("chip-hint").textContent = "Rudy can't see a face — center yours in frame, good light helps";
           $("chip-top3").textContent = "";
           setPet(null, 0, false);
           return;
         }
-        if (!smooth.expression || result.expression === smooth.expression) {
-          smooth.expression = result.expression; smooth.candidate = null; smooth.count = 0;
-          smooth.confidence = smooth.confidence ? smooth.confidence*.55 + result.confidence*.45 : result.confidence;
-        } else if (result.confidence >= .8) {
-          smooth.expression = result.expression; smooth.confidence = result.confidence; smooth.candidate = null; smooth.count = 0;
-        } else {
-          if (smooth.candidate === result.expression) smooth.count += 1;
-          else { smooth.candidate = result.expression; smooth.count = 1; }
-          if (smooth.count >= 2) { smooth.expression = result.expression; smooth.confidence = result.confidence; smooth.candidate = null; smooth.count = 0; }
-        }
-        const [color, note] = meta(smooth.expression);
+        // Instant EMA over full probability vector; argmax immediately.
+        const raw = result.probabilities || {};
+        const probs = {};
+        for (const [name, value] of Object.entries(raw))
+          probs[name] = smooth.probs ? smooth.probs[name]*.45 + value*.55 : value;
+        smooth.probs = probs;
+        const ranked = Object.entries(probs).sort((a,b)=>b[1]-a[1]);
+        const [expression, confidence] = ranked[0] || [result.expression, result.confidence];
+        const [color, note] = meta(expression);
         $("chip-swatch").style.background = color;
-        $("chip-label").textContent = smooth.expression;
+        $("chip-label").textContent = expression;
         $("chip-hint").textContent = note;
-        $("chip-top3").textContent = (result.top3 || []).map(
-          i => i.expression + " " + Math.round(i.confidence * 100) + "%").join(" · ");
-        setPet(smooth.expression, smooth.confidence, true);
+        $("chip-top3").textContent = ranked.slice(0,3).map(
+          ([n,v]) => n + " " + Math.round(v*100) + "%").join(" · ") +
+          (result.timeline ? " · " + expression + " " + result.timeline.current_streak_seconds.toFixed(1) + "s" : "");
+        setPet(expression, confidence, true);
         if (result.notice) setCameraUI("live", result.notice);
-        if (result.triggered && result.response) {
-          checkIns.add(result.response);
+        if (result.triggered) {
           const n = $("checkin-notice");
           n.hidden = false;
-          n.textContent = "Rudy noticed " + result.expression + " sticking around and checked in — it's in the chat.";
-          await loadMessages(); loadMood();
+          n.textContent = "⏸ Moment paused: Rudy noticed " + result.expression + " — camera kept watching while he thinks.";
+          if (result.response) { checkIns.add(result.response); await loadMessages(); loadMood(); }
+          else if (result.checkin_pending) {
+            let tries = 0; clearInterval(checkinPoll);
+            checkinPoll = setInterval(async () => {
+              tries += 1; await loadMessages();
+              if (tries >= 15) { clearInterval(checkinPoll); loadMood(); }
+            }, 2000);
+          }
         }
       } catch (error) {
         if (error.status === 401) { signOutUI(); return; }
@@ -794,7 +799,7 @@
         await $("video").play().catch(() => {});
         setCameraUI("live", "");
         if (timer) clearInterval(timer);
-        timer = setInterval(() => analyze(false), 1000);
+        timer = setInterval(() => analyze(false), 400);
         analyze(false);
       } catch (error) {
         if (error.name === "NotFoundError" || error.name === "OverconstrainedError") setCameraUI("unavailable");

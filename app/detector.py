@@ -10,7 +10,7 @@ faces (AffectNet/RAF-DB) exist, so Rudy now runs the higher path:
 1. YuNet (OpenCV Zoo) detects the largest face + 5 landmarks.
 2. The face is landmark-aligned to 112x112 for OpenCV's MobileFaceNet
    expression model (RAF-DB, Apache-2.0) and square-cropped with margin
-   at 260x260 for HSEmotion's EfficientNet-B2 (AffectNet, Apache-2.0).
+   at 224x224 (ENET_INPUT_SIZE, up to 260) for HSEmotion's EfficientNet-B2 (AffectNet, Apache-2.0).
 3. Probabilities are averaged (each model also sees a horizontal flip),
    giving a top-3 the UI can show for debugging.
 
@@ -59,11 +59,14 @@ class Detection:
     top3: list = field(default_factory=list)  # [{expression, confidence}]
     face_found: bool = False
     bbox: list | None = None  # [x, y, w, h] in frame pixels
+    probabilities: dict = field(default_factory=dict)  # full 7-class vector
+    inference_ms: float | None = None
 
     def as_dict(self):
         return {"expression": self.expression, "confidence": self.confidence,
                 "top3": self.top3, "face_found": self.face_found,
-                "bbox": self.bbox}
+                "bbox": self.bbox, "probabilities": self.probabilities,
+                "inference_ms": self.inference_ms}
 
 
 @lru_cache(maxsize=1)
@@ -158,29 +161,36 @@ def square_crop_box(bbox, width, height, margin=None):
     return x0, y0, x1, y1
 
 
+def _tta_enabled():
+    return os.getenv("DETECTOR_TTA", "false")  # flip TTA doubles classifier cost; opt-in.strip().lower() not in ("0","false","no","off")
+
+
 def _mobile_probs(cv2, net, aligned_bgr):
-    """MobileFaceNet on landmark-aligned 112x112; flip TTA averaged."""
-    probs = []
-    for image in (aligned_bgr, cv2.flip(aligned_bgr, 1)):
+    """MobileFaceNet 112x112; flip TTA as one batch of 2 (faster)."""
+    images = [aligned_bgr] + ([cv2.flip(aligned_bgr, 1)] if _tta_enabled() else [])
+    blobs = []
+    for image in images:
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        blob = cv2.dnn.blobFromImage(
-            rgb, 1 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=False)
-        net.setInput(blob)
-        probs.append(softmax(net.forward()))
-    return np.mean(probs, axis=0)
+        blobs.append(cv2.dnn.blobFromImage(
+            rgb, 1 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=False))
+    net.setInput(np.concatenate(blobs, axis=0))
+    out = np.asarray(net.forward())
+    return np.mean([softmax(row) for row in out.reshape(len(images), -1)], axis=0)
 
 
 def _enet_probs(cv2, net, crop_bgr):
-    """HSEmotion EfficientNet-B2 on a 260x260 color crop; flip TTA."""
-    probs = []
-    for image in (crop_bgr, cv2.flip(crop_bgr, 1)):
+    """HSEmotion EfficientNet-B2 260x260; flip TTA as one batch of 2."""
+    images = [crop_bgr] + ([cv2.flip(crop_bgr, 1)] if _tta_enabled() else [])
+    blobs = []
+    for image in images:
+        size = int(_env_float("ENET_INPUT_SIZE", 224, 96, 260))
         rgb = cv2.resize(cv2.cvtColor(image, cv2.COLOR_BGR2RGB),
-                         (260, 260)).astype(np.float32) / 255.0
+                         (size, size)).astype(np.float32) / 255.0
         rgb = (rgb - _IMAGENET_MEAN) / _IMAGENET_STD
-        blob = np.transpose(rgb, (2, 0, 1))[None].astype(np.float32)
-        net.setInput(blob)
-        probs.append(softmax(net.forward()))
-    return np.mean(probs, axis=0)
+        blobs.append(np.transpose(rgb, (2, 0, 1)).astype(np.float32))
+    net.setInput(np.stack(blobs))
+    out = np.asarray(net.forward())
+    return np.mean([softmax(row) for row in out.reshape(len(images), -1)], axis=0)
 
 
 def _analyze_bgr(image_bgr):
@@ -214,7 +224,8 @@ def _analyze_bgr(image_bgr):
             _enet_probs(cv2, pipe["enet"], crop))
     ranked = top_k(probs)
     return Detection(ranked[0]["expression"], ranked[0]["confidence"],
-                     ranked, True, bbox)
+                     ranked, True, bbox,
+                     {label: float(probs[i]) for i, label in enumerate(LABELS)})
 
 
 def detect_detailed(data: bytes) -> Detection:
@@ -225,7 +236,10 @@ def detect_detailed(data: bytes) -> Detection:
             rgb = np.asarray(image.convert("RGB"))
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid image") from exc
-    return _analyze_bgr(rgb[:, :, ::-1].copy())  # RGB -> BGR for OpenCV
+    started = time.perf_counter()
+    result = _analyze_bgr(rgb[:, :, ::-1].copy())  # RGB -> BGR for OpenCV
+    result.inference_ms = round((time.perf_counter() - started) * 1000, 1)
+    return result
 
 
 def detect(data: bytes):

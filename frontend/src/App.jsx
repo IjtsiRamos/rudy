@@ -6,14 +6,16 @@ import Pet from "./Pet.jsx";
 //
 // Camera behaviour: it starts ONCE, automatically, right after sign-in —
 // one permission prompt at the beginning, then it just stays on. The only
-// control is a small pause/resume. Frames are downscaled and analyzed
-// about once a second by the local backend; images are never saved or
-// sent to OpenAI, only expression numbers are stored. The server-side
-// TriggerTracker requires an expression to hold ~5s and enforces a
-// cooldown before Rudy checks in.
+// control is a small pause/resume. Frames are analyzed every ~400ms
+// (busy-guarded) by the local backend; images are never saved or sent
+// to OpenAI, only expression numbers are stored. Display smoothing is
+// an EMA over the full probability vector — the label follows the
+// smoothed argmax immediately, no hysteresis delay. Server trigger is
+// probability-mass scoring (~1.2s strong), one check-in per episode,
+// agent runs in background so the camera never pauses.
 
-const FRAME_INTERVAL_MS = 1000;
-const FRAME_WIDTH = 640; // enough pixels for a real face crop
+const FRAME_INTERVAL_MS = 400;
+const FRAME_WIDTH = 512; // enough pixels for a real face crop
 const MOOD_REFRESH_MS = 20000;
 
 const EXPRESSION_META = {
@@ -99,8 +101,12 @@ export default function App() {
   const cameraStartedRef = useRef(false);
   const cameraStartingRef = useRef(false);
   const errorStreakRef = useRef(0);
-  const smoothRef = useRef({ expression: null, confidence: 0, candidate: null, candidateCount: 0 });
+  const smoothRef = useRef({ probs: null });
+  const [moment, setMoment] = useState(null);
+  const checkinPollRef = useRef(null);
   const messagesEndRef = useRef(null);
+  const messagesRef = useRef([]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
   const composerRef = useRef(null);
 
   const loadMessages = useCallback(async () => {
@@ -164,7 +170,7 @@ export default function App() {
     busyRef.current = true;
     try {
       const canvas = captureFrame(video);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.72));
       if (!blob) return;
       const result = await api(`/api/expression${manual ? "?manual=true" : ""}`, {
         method: "POST",
@@ -174,46 +180,59 @@ export default function App() {
       errorStreakRef.current = 0;
       setCameraNotice("");
       if (result.face_found === false) {
-        // No face, no guess — show it plainly instead of a stale mood.
-        smoothRef.current = { expression: null, confidence: 0, candidate: null, candidateCount: 0 };
+        smoothRef.current = { probs: null };
         setDisplay({ expression: "no face", confidence: 0, top3: [], faceFound: false });
         return;
       }
-
-      // Smooth the overlay so it reads like a mood, not a slot machine:
-      // confidence is an EMA, and the label only changes after the new
-      // expression shows up twice in a row (or once, very confidently).
-      const s = smoothRef.current;
-      if (!s.expression || result.expression === s.expression) {
-        s.expression = result.expression;
-        s.candidate = null;
-        s.candidateCount = 0;
-        s.confidence = s.confidence
-          ? s.confidence * 0.55 + result.confidence * 0.45
-          : result.confidence;
-      } else if (result.confidence >= 0.8) {
-        s.expression = result.expression;
-        s.confidence = result.confidence;
-        s.candidate = null;
-        s.candidateCount = 0;
-      } else {
-        if (s.candidate === result.expression) s.candidateCount += 1;
-        else { s.candidate = result.expression; s.candidateCount = 1; }
-        if (s.candidateCount >= 2) {
-          s.expression = result.expression;
-          s.confidence = result.confidence;
-          s.candidate = null;
-          s.candidateCount = 0;
-        }
+      // Instant display: EMA over the FULL probability vector (alpha
+      // 0.55/read at ~400ms), label = smoothed argmax right now.
+      const raw = result.probabilities || {};
+      const prev = smoothRef.current.probs;
+      const probs = {};
+      for (const [name, value] of Object.entries(raw)) {
+        probs[name] = prev ? prev[name] * 0.45 + value * 0.55 : value;
       }
-      setDisplay({ expression: s.expression, confidence: s.confidence, top3: result.top3 || [], faceFound: true });
-
+      smoothRef.current = { probs };
+      const ranked = Object.entries(probs).sort((a, b) => b[1] - a[1]);
+      const [expression, confidence] = ranked[0] || [result.expression, result.confidence];
+      setDisplay({
+        expression, confidence, faceFound: true,
+        top3: ranked.slice(0, 3).map(([name, value]) => ({ expression: name, confidence: value })),
+        streak: result.timeline?.current_streak_seconds,
+        inferenceMs: result.inference_ms,
+      });
+      if (result.triggered && result.moment) {
+        // Pause the moment: frozen data chip + thumbnail kept only in
+        // browser memory (never uploaded/stored). Camera keeps going.
+        setMoment({ ...result.moment, thumb: canvas.toDataURL("image/jpeg", 0.6) });
+      }
       if (result.notice) setCameraNotice(result.notice);
-      if (result.triggered && result.response) {
-        setCheckIns((prev) => new Set(prev).add(result.response));
+      if (result.triggered) {
         setLastCheckIn({ expression: result.expression, at: new Date() });
-        await loadMessages();
-        loadMood();
+        if (result.response) {
+          setCheckIns((prev) => new Set(prev).add(result.response));
+          await loadMessages();
+          loadMood();
+        } else if (result.checkin_pending) {
+          // Rudy is thinking in the background; camera keeps watching.
+          // Poll chat until his check-in lands (or he stays quiet).
+          const before = messagesRef.current.length;
+          let tries = 0;
+          clearInterval(checkinPollRef.current);
+          checkinPollRef.current = setInterval(async () => {
+            tries += 1;
+            try {
+              const fresh = await api("/api/messages");
+              if (fresh.length > before) {
+                const last = [...fresh].reverse().find((m) => m.role === "assistant");
+                if (last) setCheckIns((prev) => new Set(prev).add(last.content));
+                setMessages(fresh);
+                loadMood();
+                clearInterval(checkinPollRef.current);
+              } else if (tries >= 15) clearInterval(checkinPollRef.current);
+            } catch { if (tries >= 15) clearInterval(checkinPollRef.current); }
+          }, 2000);
+        }
       }
     } catch (error) {
       if (error.status === 401) {
@@ -313,7 +332,7 @@ export default function App() {
     cameraStartedRef.current = false;
     setCamera("idle");
     setDisplay(null);
-    smoothRef.current = { expression: null, confidence: 0, candidate: null, candidateCount: 0 };
+    smoothRef.current = { probs: null };
     try { await api("/api/logout", { method: "POST" }); } catch { /* already out */ }
     setMessages([]);
     setMood([]);
@@ -471,8 +490,8 @@ export default function App() {
           <section className="card" aria-label="Camera and live expression">
             <h2>Just being here</h2>
             <p className="sub">
-              Rudy glances about once a second. If an expression holds for a
-              few seconds, he'll gently check in — then give you space.
+              Rudy glances a few times a second. If an expression really
+              sticks (~a second or two), he may check in — then give you space.
             </p>
 
             {cameraNotice && <div className="notice warn" role="status">{cameraNotice}</div>}
@@ -483,6 +502,16 @@ export default function App() {
               </div>
             )}
 
+            {moment && (
+              <div className="notice good" role="status">
+                {moment.thumb && <img src={moment.thumb} alt="" width="44" style={{ borderRadius: 8, verticalAlign: "middle", marginRight: 8 }} />}
+                <span>⏸ Moment paused: <strong>{moment.expression}</strong>
+                {moment.metrics ? ` · streak ${moment.metrics.current_streak_seconds}s` : ""}
+                {" "}· {Object.entries(moment.probabilities || {}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([n,v])=>`${n} ${Math.round(v*100)}%`).join(" · ")}
+                {" "}— camera kept watching while Rudy thought.</span>
+                <button className="btn btn-ghost btn-small" onClick={() => setMoment(null)}>Dismiss</button>
+              </div>
+            )}
             <div className="camera-frame">
               <video ref={videoRef} autoPlay playsInline muted
                 aria-label="Your camera preview" />
@@ -558,6 +587,9 @@ export default function App() {
                             ? "Rudy can't see a face — center yours in frame, good light helps"
                             : metaFor(display.expression).note || "Rudy's best guess, not a diagnosis"}
                         </div>
+                        {display.faceFound && display.streak != null && (
+                          <div className="top3">{display.expression} for {display.streak.toFixed(1)}s{display.inferenceMs ? ` · read ${Math.round(display.inferenceMs)}ms` : ""}</div>
+                        )}
                         {display.top3?.length > 0 && (
                           <div className="top3" title="Top-3 ensemble probabilities (debug)">
                             {display.top3.map((item) =>
@@ -596,7 +628,7 @@ export default function App() {
             </div>
 
             <p className="privacy-note">
-              A small frame is analyzed about once a second on this machine,
+              A small frame is analyzed a few times a second on this machine,
               and Rudy may glance at one while you chat. Images are never saved
               or sent to OpenAI — only expression labels and numbers.
               Predictions can be wrong; Rudy knows that.

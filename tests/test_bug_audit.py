@@ -30,7 +30,7 @@ class BugAuditTests(unittest.TestCase):
              mock.patch.object(main.db, "record_mood_event") as record, \
              mock.patch.object(main.db, "connect") as connect:
             connect.return_value.__enter__.return_value = object()
-            result = main.process_image(b"x", user_id=1)
+            result = main.process_image(b"x", user_id=1, manual=True)
         self.assertFalse(result["triggered"])
         self.assertIn("couldn't check in", result["notice"])
         self.assertIsNone(tracker._last_trigger_at)
