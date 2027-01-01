@@ -92,12 +92,19 @@ def build_tools(conn, user_id, frame=None, actions=None, check_in=False):
         if not frame:
             return "No camera frame right now: the camera is off, paused, or still starting."
         try:
-            expression, confidence = detector.detect(frame)
+            result = detector.detect_detailed(frame)
         except (ValueError, RuntimeError):
             return "The classifier could not read the camera right now."
-        actions.append(f"Glanced at your expression: looked {expression}")
+        if not result.face_found:
+            return "No face found in the camera frame right now."
+        actions.append(
+            f"Glanced at your expression: looked {result.expression}")
+        top3 = ", ".join(
+            f"{item['expression']} {item['confidence']:.0%}"
+            for item in result.top3)
         return (
-            f"Classifier guess: {expression} ({confidence:.0%}). "
+            f"Classifier guess: {result.expression} "
+            f"({result.confidence:.0%}); top-3: {top3}. "
             "This is an uncertain guess, not how they feel."
         )
 
@@ -193,7 +200,15 @@ def respond(state: AgentState, tools=None):
         messages.append(result)
         for call in result.tool_calls:
             handler = tools.get(call["name"])
-            output = handler.invoke(call["args"]) if handler else "Unknown tool."
+            if not handler:
+                output = "Unknown tool."
+            else:
+                try:
+                    output = handler.invoke(call["args"])
+                except Exception:
+                    # Bad tool args / file hiccup: let Rudy recover in
+                    # words instead of failing the whole turn.
+                    output = "That tool failed; continue without it."
             messages.append(ToolMessage(content=output, tool_call_id=call["id"]))
         rounds += 1
         # The last round gets no tools, so it has to answer in words.

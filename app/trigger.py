@@ -11,8 +11,24 @@ Rules (spec, 2027-01-01):
   prevents repeated interruptions.
 """
 
+import logging
 import os
 import time
+
+logger = logging.getLogger(__name__)
+
+
+def _env_float(name, default, low=None, high=None):
+    try:
+        value = float(os.getenv(name, str(default)))
+    except ValueError:
+        logger.warning("Invalid %s; using default %s", name, default)
+        value = float(default)
+    if low is not None:
+        value = max(low, value)
+    if high is not None:
+        value = min(high, value)
+    return value
 
 DEFAULT_TRIGGER_EXPRESSIONS = (
     "anger,angry,sad,sadness,fear,disgust,surprise,happy,happiness"
@@ -28,7 +44,7 @@ def trigger_expressions():
 
 
 def threshold():
-    return float(os.getenv("EXPRESSION_THRESHOLD", "0.6"))
+    return _env_float("EXPRESSION_THRESHOLD", 0.5, 0.0, 1.0)
 
 
 class TriggerTracker:
@@ -38,14 +54,11 @@ class TriggerTracker:
                  hold_seconds=None, cooldown_seconds=None):
         self.expressions = expressions if expressions is not None else trigger_expressions()
         self.min_confidence = threshold() if min_confidence is None else min_confidence
-        self.hold_seconds = (
-            float(os.getenv("TRIGGER_HOLD_SECONDS", "5"))
-            if hold_seconds is None else hold_seconds
-        )
-        self.cooldown_seconds = (
-            float(os.getenv("TRIGGER_COOLDOWN_SECONDS", "300"))
-            if cooldown_seconds is None else cooldown_seconds
-        )
+        self.hold_seconds = max(0.0, _env_float("TRIGGER_HOLD_SECONDS", 5, 0)
+                                if hold_seconds is None else hold_seconds)
+        self.cooldown_seconds = max(
+            0.0, _env_float("TRIGGER_COOLDOWN_SECONDS", 300, 0)
+            if cooldown_seconds is None else cooldown_seconds)
         self._candidate = None        # expression currently being held
         self._candidate_since = None  # timestamp the hold started
         self._last_trigger_at = None  # timestamp of last check-in
@@ -91,3 +104,10 @@ class TriggerTracker:
         self._candidate = None
         self._candidate_since = None
         return True
+
+
+    def release_cooldown(self):
+        """Undo a trigger whose check-in failed to deliver."""
+        self._last_trigger_at = None
+        self._candidate = None
+        self._candidate_since = None

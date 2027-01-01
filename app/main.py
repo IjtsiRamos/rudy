@@ -14,28 +14,35 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from app import agent, db, detector, memory_files
-from app.trigger import TriggerTracker
+from app import agent, db, detector, memory_files, model_download
+from app.trigger import TriggerTracker, threshold as trigger_threshold
 
 logger = logging.getLogger(__name__)
 
 # Per-user hold/cooldown state for continuous webcam analysis.
 _trackers = {}
+import threading
+_trackers_lock = threading.Lock()
 
 
 def tracker_for(user_id):
-    if user_id not in _trackers:
-        _trackers[user_id] = TriggerTracker()
-    return _trackers[user_id]
+    with _trackers_lock:
+        if user_id not in _trackers:
+            _trackers[user_id] = TriggerTracker()
+        return _trackers[user_id]
 
 
 @asynccontextmanager
 async def lifespan(app):
-    threshold = float(os.getenv("EXPRESSION_THRESHOLD", "0.6"))
-    if not 0 <= threshold <= 1:
-        raise ValueError("EXPRESSION_THRESHOLD must be between 0 and 1")
+    # Validate (and clamp-log) the same threshold the tracker will use.
+    trigger_threshold()
     db.initialize()
     seed_default_user()
+    # Initial step: fetch expression models now, not on first frame, so
+    # the first read is fast and setup problems surface in the logs.
+    # Never blocks startup on failure: offline still gets a working chat.
+    app.state.model_status = await run_in_threadpool(
+        model_download.download_models_at_startup)
     yield
 
 
@@ -77,10 +84,13 @@ def seed_default_user():
     with SEED_USER=false, and remove/change before any non-local use.
     Returns the user id, or None if seeding is disabled.
     """
-    if os.getenv("SEED_USER", "true").lower() == "false":
+    if os.getenv("SEED_USER", "true").strip().lower() in ("0", "false", "no", "off"):
         return None
-    username = os.getenv("SEED_USERNAME", "ixi")
+    username = os.getenv("SEED_USERNAME", "ixi").strip()
     password = os.getenv("SEED_PASSWORD", "123")
+    if not re.fullmatch(r"[a-zA-Z0-9_]{3,32}", username) or not 3 <= len(password) <= 128:
+        logger.warning("SEED_USERNAME/SEED_PASSWORD invalid; skipping seed user")
+        return None
     with db.connect() as conn:
         user = conn.execute(
             "INSERT INTO users (username, password_hash) VALUES (%s, %s) "
@@ -132,6 +142,16 @@ def index():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
+@app.get("/api/health")
+def health(request: Request):
+    status = getattr(request.app.state, "model_status", None)
+    if status is None:
+        missing = model_download.missing_models()
+        status = {"ready": not missing, "missing": missing,
+                  "auto_download": model_download.auto_download_enabled()}
+    return {"ok": True, "models": status}
+
+
 @app.get("/assets/{asset_path:path}")
 def frontend_asset(asset_path: str):
     asset = (FRONTEND_DIST / "assets" / asset_path).resolve()
@@ -173,7 +193,9 @@ def logout(request: Request, response: Response, user_id=Depends(authenticate)):
     token_hash = hashlib.sha256(request.cookies.get("session", "").encode()).hexdigest()
     with db.connect() as conn:
         conn.execute("DELETE FROM sessions WHERE token_hash = %s AND user_id = %s", (token_hash, user_id))
-    response.delete_cookie("session")
+    response.delete_cookie(
+        "session", httponly=True, samesite="strict",
+        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true")
     return {"ok": True}
 
 
@@ -194,6 +216,8 @@ def chat(body: ChatInput, user_id=Depends(authenticate)):
         raise HTTPException(422, "Message cannot be empty")
     try:
         frame = base64.b64decode(body.frame, validate=True) if body.frame else None
+        if frame is not None and len(frame) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, "Camera frame is too large")
     except ValueError as exc:
         raise HTTPException(422, "Invalid camera frame") from exc
     actions = []
@@ -219,25 +243,43 @@ def process_image(data, user_id, manual=False):
     the expression is a trigger above threshold and cooldown allows.
     """
     try:
-        expression, confidence = detector.detect(data)
+        result = detector.detect_detailed(data)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except RuntimeError as exc:
         # e.g. model weights missing: chat still works, expression is clear.
         raise HTTPException(503, str(exc)) from exc
+    if not result.face_found:
+        # No face, no guess: never classify the whole frame, never record
+        # a mood event or trigger a check-in from background/clothing.
+        return {**result.as_dict(), "triggered": False, "response": ""}
+    expression, confidence = result.expression, result.confidence
     tracker = tracker_for(user_id)
-    triggered = (tracker.manual(expression, confidence) if manual
-                 else tracker.observe(expression, confidence))
+    with _trackers_lock:
+        triggered = (tracker.manual(expression, confidence) if manual
+                     else tracker.observe(expression, confidence))
     reply = ""
+    notice = ""
+    if triggered:
+        try:
+            with db.connect() as conn:
+                reply = agent.run_agent(conn, user_id, expression=expression)
+        except Exception:
+            # A failed check-in (e.g. no OpenAI key) must not 503 the
+            # expression read, consume the cooldown, or record a
+            # check-in that never happened.
+            logger.exception("Check-in agent failed; expression read kept")
+            triggered = False
+            notice = "Rudy noticed, but couldn't check in just now."
+            with _trackers_lock:
+                tracker.release_cooldown()
     try:
         with db.connect() as conn:
             db.record_mood_event(conn, user_id, expression, confidence, triggered)
-            if triggered:
-                reply = agent.run_agent(conn, user_id, expression=expression)
     except Exception as exc:
-        raise HTTPException(503, "Expression or chat service unavailable") from exc
-    return {"expression": expression, "confidence": confidence,
-            "triggered": triggered, "response": reply}
+        raise HTTPException(503, "Could not record expression") from exc
+    return {**result.as_dict(), "triggered": triggered, "response": reply,
+            "notice": notice}
 
 
 @app.get("/api/mood")

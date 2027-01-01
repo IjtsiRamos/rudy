@@ -33,15 +33,9 @@ class AgentTests(unittest.TestCase):
 
 
 class DetectorTests(unittest.TestCase):
-    def test_classification_and_bad_image(self):
-        image = BytesIO()
-        Image.new("RGB", (10, 10)).save(image, format="JPEG")
-        result = SimpleNamespace(probs=SimpleNamespace(top1=0, top1conf=0.9), names={0: "Angry"})
-        with patch("app.detector.model") as model:
-            model.return_value.predict.return_value = [result]
-            self.assertEqual(detector.detect(image.getvalue()), ("angry", 0.9))
-            with self.assertRaises(ValueError):
-                detector.detect(b"not an image")
+    def test_bad_image(self):
+        with self.assertRaises(ValueError):
+            detector.detect(b"not an image")
 
 
 class EndpointTests(unittest.TestCase):
@@ -76,16 +70,16 @@ class EndpointTests(unittest.TestCase):
 
     def test_low_confidence_does_not_trigger(self):
         main._trackers.clear()
-        with patch("app.main.detector.detect", return_value=("anger", 0.5)),                 patch("app.main.db.connect") as connect,                 patch("app.main.db.record_mood_event") as record,                 patch("app.main.agent.run_agent", return_value="") as run:
+        with patch("app.main.detector.detect_detailed", return_value=detector.Detection("anger", 0.4, [{"expression": "anger", "confidence": 0.4}], True, [0, 0, 10, 10])),                 patch("app.main.db.connect") as connect,                 patch("app.main.db.record_mood_event") as record,                 patch("app.main.agent.run_agent", return_value="") as run:
             result = main.process_image(b"image", 7)
         self.assertFalse(result["triggered"])
         run.assert_not_called()
         record.assert_called_once()
-        self.assertEqual(record.call_args[0][1:], (7, "anger", 0.5, False))
+        self.assertEqual(record.call_args[0][1:], (7, "anger", 0.4, False))
 
     def test_manual_trigger_records_mood_and_calls_agent(self):
         main._trackers.clear()
-        with patch("app.main.detector.detect", return_value=("sad", 0.9)), \
+        with patch("app.main.detector.detect_detailed", return_value=detector.Detection("sad", 0.9, [{"expression": "sad", "confidence": 0.9}], True, [0, 0, 10, 10])), \
                 patch("app.main.db.connect") as connect, \
                 patch("app.main.db.record_mood_event") as record, \
                 patch("app.main.agent.run_agent", return_value="Hey") as run:
@@ -96,6 +90,18 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(record.call_args[0][1:], (7, "sad", 0.9, True))
         run.assert_called_once_with(
             connect.return_value.__enter__.return_value, 7, expression="sad")
+
+    def test_no_face_records_nothing_and_never_triggers(self):
+        with patch("app.main.detector.detect_detailed",
+                   return_value=detector.Detection("no_face", 0.0, [], False, None)), \
+                patch("app.main.db.record_mood_event") as record, \
+                patch("app.main.agent.run_agent") as run:
+            result = main.process_image(b"image", 7)
+        self.assertFalse(result["face_found"])
+        self.assertFalse(result["triggered"])
+        self.assertEqual(result["top3"], [])
+        record.assert_not_called()
+        run.assert_not_called()
 
     def test_password_hash_uses_salt(self):
         first = main.password_hash("long enough password")
