@@ -12,7 +12,7 @@ from app import agent, detector, main
 
 class AgentTests(unittest.TestCase):
     def test_graph_only_calls_llm_for_anger_or_chat(self):
-        state = {"expression": "happy", "prompt": "", "context": "", "history": [], "response": ""}
+        state = {"expression": "neutral", "prompt": "", "context": "", "history": [], "response": ""}
         with patch("app.agent.ChatOpenAI") as llm:
             llm.return_value.invoke.return_value = SimpleNamespace(text="Hello")
             graph = agent.build_graph(InMemorySaver())
@@ -58,14 +58,30 @@ class EndpointTests(unittest.TestCase):
             response = self.client.post("/api/expression", content=b"image", headers={"Content-Type": "image/jpeg"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["response"], "Hi")
-        process.assert_called_once_with(b"image", 7)
+        process.assert_called_once_with(b"image", 7, False)
 
     def test_low_confidence_does_not_trigger(self):
-        with patch("app.main.detector.detect", return_value=("anger", 0.5)), \
+        main._trackers.clear()
+        with patch("app.main.detector.detect", return_value=("anger", 0.5)),                 patch("app.main.db.connect") as connect,                 patch("app.main.db.record_mood_event") as record,                 patch("app.main.agent.run_agent", return_value="") as run:
+            result = main.process_image(b"image", 7)
+        self.assertFalse(result["triggered"])
+        run.assert_not_called()
+        record.assert_called_once()
+        self.assertEqual(record.call_args[0][1:], (7, "anger", 0.5, False))
+
+    def test_manual_trigger_records_mood_and_calls_agent(self):
+        main._trackers.clear()
+        with patch("app.main.detector.detect", return_value=("sad", 0.9)), \
                 patch("app.main.db.connect") as connect, \
-                patch("app.main.agent.run_agent", return_value="") as run:
-            main.process_image(b"image", 7)
-        run.assert_called_once_with(connect.return_value.__enter__.return_value, 7, expression="")
+                patch("app.main.db.record_mood_event") as record, \
+                patch("app.main.agent.run_agent", return_value="Hey") as run:
+            result = main.process_image(b"image", 7, manual=True)
+        self.assertTrue(result["triggered"])
+        self.assertEqual(result["response"], "Hey")
+        record.assert_called_once()
+        self.assertEqual(record.call_args[0][1:], (7, "sad", 0.9, True))
+        run.assert_called_once_with(
+            connect.return_value.__enter__.return_value, 7, expression="sad")
 
     def test_password_hash_uses_salt(self):
         first = main.password_hash("long enough password")

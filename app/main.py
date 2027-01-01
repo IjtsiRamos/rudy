@@ -3,6 +3,7 @@ import hmac
 import os
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,6 +13,16 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app import agent, db, detector
+from app.trigger import TriggerTracker
+
+# Per-user hold/cooldown state for continuous webcam analysis.
+_trackers = {}
+
+
+def tracker_for(user_id):
+    if user_id not in _trackers:
+        _trackers[user_id] = TriggerTracker()
+    return _trackers[user_id]
 
 
 @asynccontextmanager
@@ -47,8 +58,8 @@ def authenticate(request: Request):
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     with db.connect() as conn:
         user = conn.execute(
-            "SELECT user_id FROM sessions WHERE token_hash = %s AND expires_at > now()",
-            (token_hash,),
+            "SELECT user_id FROM sessions WHERE token_hash = %s AND expires_at > %s",
+            (token_hash, datetime.now(timezone.utc).isoformat()),
         ).fetchone()
     if not user:
         raise HTTPException(401, "Please log in")
@@ -58,8 +69,9 @@ def authenticate(request: Request):
 def create_session(response, user_id, conn):
     token = secrets.token_urlsafe(32)
     conn.execute(
-        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, now() + interval '7 days')",
-        (hashlib.sha256(token.encode()).hexdigest(), user_id),
+        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+        (hashlib.sha256(token.encode()).hexdigest(), user_id,
+         (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()),
     )
     response.set_cookie(
         "session", token, httponly=True, samesite="strict",
@@ -67,9 +79,23 @@ def create_session(response, user_id, conn):
     )
 
 
+FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
+
+
 @app.get("/")
 def index():
+    built = FRONTEND_DIST / "index.html"
+    if built.is_file():
+        return FileResponse(built)
     return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+
+@app.get("/assets/{asset_path:path}")
+def frontend_asset(asset_path: str):
+    asset = (FRONTEND_DIST / "assets" / asset_path).resolve()
+    if FRONTEND_DIST.resolve() in asset.parents and asset.is_file():
+        return FileResponse(asset)
+    raise HTTPException(404, "Not found")
 
 
 @app.post("/api/register")
@@ -147,24 +173,52 @@ def add_context(kind: str, body: TextInput, user_id=Depends(authenticate)):
     return {"ok": True}
 
 
-def process_image(data, user_id):
+def process_image(data, user_id, manual=False):
+    """Analyze one frame. Numbers only are stored; the image is discarded.
+
+    Continuous mode (default): the per-user TriggerTracker requires the
+    expression to hold ~5s and enforces a cooldown before Rudy checks in.
+    Manual mode (?manual=true): the snapshot button; immediate check-in if
+    the expression is a trigger above threshold and cooldown allows.
+    """
     try:
         expression, confidence = detector.detect(data)
-        with db.connect() as conn:
-            threshold = float(os.getenv("EXPRESSION_THRESHOLD", "0.6"))
-            reply = agent.run_agent(conn, user_id, expression=expression if confidence >= threshold else "")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        # e.g. model weights missing: chat still works, expression is clear.
+        raise HTTPException(503, str(exc)) from exc
+    tracker = tracker_for(user_id)
+    triggered = (tracker.manual(expression, confidence) if manual
+                 else tracker.observe(expression, confidence))
+    reply = ""
+    try:
+        with db.connect() as conn:
+            db.record_mood_event(conn, user_id, expression, confidence, triggered)
+            if triggered:
+                reply = agent.run_agent(conn, user_id, expression=expression)
     except Exception as exc:
         raise HTTPException(503, "Expression or chat service unavailable") from exc
-    return {"expression": expression, "confidence": confidence, "response": reply}
+    return {"expression": expression, "confidence": confidence,
+            "triggered": triggered, "response": reply}
+
+
+@app.get("/api/mood")
+def mood(user_id=Depends(authenticate)):
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT expression, confidence, triggered, created_at FROM mood_events "
+            "WHERE user_id = %s ORDER BY id DESC LIMIT 200", (user_id,),
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]
 
 
 @app.post("/api/expression")
-async def expression(request: Request, user_id=Depends(authenticate)):
+async def expression(request: Request, manual: bool = False,
+                     user_id=Depends(authenticate)):
     data = bytearray()
     async for chunk in request.stream():
         data.extend(chunk)
         if len(data) > MAX_IMAGE_BYTES:
             raise HTTPException(413, "Image is too large")
-    return await run_in_threadpool(process_image, bytes(data), user_id)
+    return await run_in_threadpool(process_image, bytes(data), user_id, manual)

@@ -1,45 +1,143 @@
 # Rudy
 
-Rudy is a small, opt-in expression check-in and chat application. A FastAPI
-backend runs a YOLO expression classifier and a LangGraph agent. An `anger` or
-`angry` prediction with at least 60% confidence triggers an OpenAI chat response;
-other predictions do not. Users can also send chat messages directly. The graph
-stores checkpoints in PostgreSQL, alongside users, sessions, chat history,
-memories and skills. Saved memories and skills are included as context for
-that user's responses.
+Rudy is a local, opt-in expression check-in companion. He watches one
+person's facial expressions through their webcam, and when an expression
+holds long enough he checks in — not with a generic "are you okay?", but
+with an informed question based on what he remembers.
 
-Set `TRIGGER_EXPRESSIONS` to a comma-separated list of classifier labels and
-`EXPRESSION_THRESHOLD` to a confidence between 0 and 1 to change the trigger.
+This README is the spec, from the design interview with Ijtsi (2027-01-01).
+The original skeleton (FastAPI + YOLO classifier + LangGraph + Postgres +
+Docker) is the base; everything below is the agreed POC shape.
 
-## Run with Docker Compose
+## Spec
 
-1. Copy `.env.example` to `.env`. Set `OPENAI_API_KEY` and a strong,
-   URL-safe `POSTGRES_PASSWORD` (letters, numbers, `_` and `-`).
-2. Put your own **YOLO classification** weights at `models/expression.pt`.
-   They must be trained for facial expressions and include an `anger` or
-   `angry` class. A general object-detection model will not work. The image
-   supplied to the classifier is the whole camera frame, so frame your face
-   as expected by your model.
-3. Run `docker compose up --build` and open <http://localhost:8000>.
-   Register, start the camera, and press **Check expression** to analyze a
-   snapshot. A separate snapshot is sent only when the button is pressed.
+- **One person.** Rudy tracks Ijtsi's own expressions. No multi-face
+  identity tracking in the POC.
+- **Local first, everything local for the POC.** Webcam, vision, database,
+  memory files, and the web page all run on her machine. No Docker for the
+  beginning. The single cloud call is the OpenAI API when Rudy responds.
+- **Vision pipeline.** YOLO expression classification on webcam frames.
+  The browser captures a downscaled frame about once a second (frame
+  skipping keeps CPU-only machines sane) and posts it to the local backend.
+  CPU-only is the design target: small model, modest frame rate, smoothing
+  via the hold rule below.
+- **Triggers.** Several basic expressions can trigger a check-in
+  (default: anger, sad, fear, disgust, surprise, happy — plus label
+  variants), configurable via `TRIGGER_EXPRESSIONS`. An expression must
+  hold at or above `EXPRESSION_THRESHOLD` (default 0.6) for
+  `TRIGGER_HOLD_SECONDS` (default 5) so one flickery frame never
+  interrupts. After a check-in, `TRIGGER_COOLDOWN_SECONDS` (default 300)
+  must pass before Rudy may interrupt again. A manual "Check expression
+  now" snapshot is also available and respects the cooldown.
+- **The agent.** Rudy is a LangGraph agent with persistent memory via
+  checkpoints and a database. On a trigger he checks that memory and asks
+  an informed question. Memory consists of:
+  - chat history (database),
+  - structured tables, including a mood track (`mood_events`),
+  - saved memories/skills the user gives him (database),
+  - a memory system of files Rudy saves himself (`memory/user-<id>.md`,
+    appended after check-ins, loaded back into context).
+- **Persona.** Rudy is warm, playful, and observant. He openly knows he
+  watches expressions. He is not a therapist and not an alarm. Expression
+  predictions are uncertain and are not a diagnosis; he never claims to
+  know what the user feels.
+- **Chat surface.** A local React page (Vite, in `frontend/`): live camera
+  view with expression label + confidence, and chat with Rudy side by side.
+  A no-build fallback page (`app/static/index.html`) with the same behavior
+  is served if the React build is absent.
+- **Privacy: numbers only.** Frames are analyzed locally and discarded.
+  No face images are ever saved to disk or sent to OpenAI. Stored data is
+  expression labels, confidences, timestamps, chat, and memory notes.
+  Chat history, saved context, mood summaries, and the triggering
+  expression are sent to OpenAI when Rudy responds.
+- **Camera sources.** v1 is the browser webcam (`getUserMedia`). The
+  camera source is a swappable module (`app/camera.py`): a future
+  server-side source (RTSP camera, or the Z-IOT camera via a local
+  receiver — stock Z-IOT firmware does not expose RTSP) can feed the same
+  detector + trigger pipeline without changing the rest of the app.
 
-Images are processed locally by the backend and are not saved or sent to
-OpenAI. Chat history, saved context, and the predicted expression when it
-triggers a check-in are sent to OpenAI. Camera predictions are uncertain and
-are not a diagnosis. Camera access requires localhost or HTTPS.
+## Run locally (POC, no Docker)
 
-PostgreSQL data persists in the `postgres_data` volume. The app creates its
-tables and LangGraph checkpoint tables at startup. Deleting the volume deletes
-all stored data. The model weights are mounted read-only and are not included
-in the repository. Ultralytics is distributed under AGPL-3.0 or a commercial
-license; review its licensing before deployment.
+Requirements: Python 3.12+, Node 18+ (only to build the React page),
+an OpenAI API key, and expression model weights (below).
 
-The Compose setup is intended for local development. Before public deployment,
-use HTTPS, set `COOKIE_SECURE=true`, add rate limiting and appropriate
-authentication and operational controls, and protect database credentials.
+```bash
+cp .env.example .env        # set OPENAI_API_KEY; SQLite is the default DB
+python3 -m venv .venv
+.venv/bin/pip install .     # or: uv sync, if you use uv
+cd frontend && npm install && npm run build && cd ..
+.venv/bin/uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000
+```
+
+Open <http://localhost:8000>, register, start watching. Camera access
+requires localhost or HTTPS. Data lives in `rudy.db` (SQLite, including
+LangGraph checkpoints) and `memory/` (Rudy's memory files); both are
+git-ignored. Delete them to start fresh.
+
+Frontend development instead of building: `cd frontend && npm run dev`
+(Vite proxies `/api` to the backend on port 8000).
+
+## Expression model weights
+
+Rudy needs **YOLO classification** weights trained for facial expressions
+at `models/expression.pt` (or set `YOLO_MODEL_PATH`). A general
+object-detection model will not work, and the classifier receives the
+whole (downscaled) camera frame, so framing should match training.
+
+Without weights the app still runs: chat works, and expression analysis
+returns a clear 503 explaining what's missing. Predictions are never
+faked.
+
+Options to obtain weights:
+
+1. **Train your own** (recommended for label control): fine-tune a small
+   YOLO classification model (e.g. `yolo11n-cls`) with Ultralytics on a
+   facial-expression dataset such as FER2013 or AffectNet, with class
+   names matching `TRIGGER_EXPRESSIONS` (anger, sad, fear, disgust,
+   surprise, happy, neutral). CPU inference with a nano model at ~1 fps
+   is comfortable.
+2. **Use a published community model** trained for expression
+   classification, checking its license and label names first; adjust
+   `TRIGGER_EXPRESSIONS` to its labels.
+3. **Fallback classifier architecture** (future work, not in POC): YOLO
+   face detection + a separate emotion classifier (e.g. HSEmotion/FER)
+   on the cropped face. This usually beats whole-frame classification
+   when the face is small in frame.
+
+Ultralytics is distributed under AGPL-3.0 or a commercial license; review
+its licensing before deployment.
+
+## Configuration
+
+See `.env.example`. Key variables: `OPENAI_API_KEY`, `OPENAI_MODEL`,
+`DATABASE_URL` (SQLite default; `postgresql://...` also supported),
+`YOLO_MODEL_PATH`, `TRIGGER_EXPRESSIONS`, `EXPRESSION_THRESHOLD`,
+`TRIGGER_HOLD_SECONDS`, `TRIGGER_COOLDOWN_SECONDS`, `MEMORY_DIR`,
+`COOKIE_SECURE`.
+
+## Optional: Docker Compose + Postgres
+
+The original Compose setup remains for later: it runs the app with
+PostgreSQL (checkpoints via `PostgresSaver`). Set `OPENAI_API_KEY` and a
+strong, URL-safe `POSTGRES_PASSWORD` in `.env`, put weights in `models/`,
+then `docker compose up --build`. Note the React frontend is not built
+into the image yet; the fallback page is served. This path is not the POC
+default and is less tested than the local SQLite path.
 
 ## Tests
 
-Install the project dependencies, then run `python -m unittest discover -s tests`.
-Tests mock the classifier and OpenAI and do not require a database or API key.
+```bash
+.venv/bin/python -m unittest discover -s tests
+```
+
+Tests mock the classifier and OpenAI; they cover trigger hold/cooldown/
+several expressions/threshold, mood-event writes and summary, memory-file
+round-trip, SQLite initialization, and the API endpoints. No database
+server, API key, camera, or model weights are required.
+
+## Security notes
+
+Local POC only. Before any public deployment: HTTPS, `COOKIE_SECURE=true`,
+rate limiting, stronger authentication/operational controls, and
+protection of database credentials and memory files. Never commit `.env`,
+model weights, `rudy.db`, or `memory/`.
