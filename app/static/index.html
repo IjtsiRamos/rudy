@@ -3,131 +3,860 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rudy</title>
+  <meta name="theme-color" content="#5b2a4a">
+  <title>Rudy · here, noticing</title>
+  <!-- No-build fallback page. The React app in frontend/ is the main UI;
+       this page mirrors it (warm design, auto-start camera, Mote the pet)
+       for when frontend/dist hasn't been built. -->
   <style>
-    body { font: 16px system-ui, sans-serif; max-width: 700px; margin: 2rem auto; padding: 0 1rem; }
-    input, button { font: inherit; margin: .25rem 0; padding: .5rem; }
-    video { display: block; max-width: 100%; margin: 1rem 0; }
-    #messages { min-height: 8rem; max-height: 22rem; overflow: auto; border: 1px solid #ccc; padding: .5rem; }
-    .message { white-space: pre-wrap; overflow-wrap: anywhere; }
-    [hidden] { display: none; }
+    :root{--paper:#fdf6ec;--card:#fffdf8;--ink:#38222e;--ink-soft:#6d5462;--plum:#5b2a4a;--plum-deep:#42203a;--coral:#e2603f;--sage:#5f7d5a;--line:#ecdcc8;--shadow:0 18px 40px rgba(91,42,74,.14);--radius:22px}
+    *{box-sizing:border-box}body{margin:0;font-family:"Avenir Next","Segoe UI",system-ui,sans-serif;color:var(--ink);background:radial-gradient(1100px 520px at 85% -10%,#f9dcc0,transparent 60%),linear-gradient(160deg,var(--paper),#fbeedd);min-height:100vh}
+    button,input,select,textarea{font:inherit;color:inherit}:focus-visible{outline:3px solid rgba(226,96,63,.55);outline-offset:2px}
+    [hidden]{display:none!important}
+    .shell{max-width:1220px;margin:0 auto;padding:28px 22px 44px}
+    .topbar{display:flex;align-items:center;gap:16px;margin-bottom:22px}.spacer{flex:1}
+    .brand{display:flex;align-items:center;gap:14px}.brand h1{margin:0;font-size:2rem;color:var(--plum-deep)}.brand p{margin:4px 0 0;color:var(--ink-soft)}
+    .rudy-face{position:relative;flex:none;width:54px;height:54px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#8a4a72,var(--plum) 70%)}
+    .rudy-face::before,.rudy-face::after{content:"";position:absolute;top:-7px;width:16px;height:16px;border-radius:50% 50% 50% 4px;background:var(--plum)}
+    .rudy-face::before{left:4px;transform:rotate(-18deg)}.rudy-face::after{right:4px;transform:scaleX(-1) rotate(-18deg)}
+    .rudy-face .eye{position:absolute;top:22px;width:6px;height:8px;border-radius:50%;background:#ffe9d6}.rudy-face .eye.left{left:16px}.rudy-face .eye.right{right:16px}
+    .rudy-face .smile{position:absolute;left:50%;top:30px;width:18px;height:10px;border:2.5px solid #ffe9d6;border-top:none;border-left-color:transparent;border-right-color:transparent;border-radius:0 0 18px 18px;transform:translateX(-50%)}
+    .rudy-face.small{width:34px;height:34px}.rudy-face.small::before,.rudy-face.small::after{width:10px;height:10px;top:-4px}
+    .rudy-face.small .eye{top:14px;width:4px;height:5px}.rudy-face.small .eye.left{left:10px}.rudy-face.small .eye.right{right:10px}
+    .rudy-face.small .smile{top:19px;width:11px;height:6px;border-width:2px}
+    .rudy-face.large{width:84px;height:84px;margin:0 auto 18px}.rudy-face.large::before,.rudy-face.large::after{width:24px;height:24px;top:-10px}
+    .rudy-face.large .eye{top:34px;width:9px;height:12px}.rudy-face.large .eye.left{left:25px}.rudy-face.large .eye.right{right:25px}
+    .rudy-face.large .smile{top:47px;width:28px;height:15px;border-width:3.5px}
+    .pill{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:.88rem;font-weight:600;color:var(--ink-soft)}
+    .pill .dot{width:9px;height:9px;border-radius:50%;background:#b9a48f}.pill.live .dot{background:var(--sage);box-shadow:0 0 0 4px #e4ecdd}
+    .btn{border:1px solid transparent;border-radius:999px;padding:10px 20px;font-weight:650;cursor:pointer}
+    .btn-primary{background:linear-gradient(135deg,var(--coral),#d14e33);color:#fff8f2;box-shadow:0 10px 22px rgba(226,96,63,.35)}
+    .btn-plum{background:var(--plum);color:#fdf0e6}.btn-ghost{background:var(--card);border-color:var(--line);color:var(--ink-soft)}
+    .btn-small{padding:7px 14px;font-size:.9rem}.btn:disabled{opacity:.55;cursor:not-allowed}
+    .layout{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:22px;align-items:start}
+    .column{display:flex;flex-direction:column;gap:22px;min-width:0}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:22px}
+    .card h2{margin:0 0 4px;font-size:1.12rem;color:var(--plum-deep)}.sub{margin:0 0 16px;color:var(--ink-soft);font-size:.92rem;line-height:1.45}
+    .camera-frame{position:relative;border-radius:16px;overflow:hidden;background:linear-gradient(150deg,#3a2436,#241423);aspect-ratio:4/3}
+    .camera-frame video{width:100%;height:100%;object-fit:cover;display:block;transform:scaleX(-1)}
+    .vignette{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,transparent 62%,rgba(28,12,24,.55))}
+    .camera-placeholder{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:28px;color:#f6e3d3}
+    .camera-placeholder p{margin:0;max-width:380px;line-height:1.5;color:#e8cdb8}.camera-placeholder .title{font-size:1.15rem;font-weight:700;color:#fff3e6}
+    .spinner{width:34px;height:34px;border-radius:50%;border:3px solid rgba(255,233,214,.25);border-top-color:#ffb59d;animation:spin .9s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .expression-overlay{position:absolute;left:16px;right:16px;bottom:16px;padding-right:148px;pointer-events:none}
+    .expression-chip{background:rgba(255,250,242,.94);border-radius:16px;padding:11px 16px 13px;min-width:190px;max-width:280px;box-shadow:0 10px 26px rgba(20,6,16,.35)}
+    .label-row{display:flex;align-items:baseline;gap:9px}.swatch{width:11px;height:11px;border-radius:50%;align-self:center}
+    .label{font-size:1.22rem;font-weight:750;text-transform:capitalize;color:var(--plum-deep)}.pct{color:var(--ink-soft);font-weight:650}
+    .confidence-track{margin-top:8px;height:7px;border-radius:999px;background:#efdfca;overflow:hidden}
+    .confidence-fill{height:100%;border-radius:999px;transition:width .7s ease,background .4s ease}
+    .hint{margin-top:7px;font-size:.8rem;color:var(--ink-soft)}
+    .pet-corner{position:absolute;right:10px;bottom:8px;z-index:3}
+    .camera-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px}
+    .privacy-note{font-size:.84rem;color:var(--ink-soft);line-height:1.5;margin:14px 2px 0}
+    .notice{border-radius:14px;padding:12px 15px;font-size:.92rem;line-height:1.45;margin-bottom:16px}
+    .notice.warn{background:#fdf0dc;border:1px solid #f0d9ac;color:#6b4a12}.notice.error{background:#fde7e0;border:1px solid #f3c3b2;color:#7c2d18}
+    .notice.good{background:#e4ecdd;border:1px solid #c6d4b8;color:#38502f}
+    .mood-strip{display:flex;align-items:flex-end;gap:3px;height:64px;padding:10px 12px;background:linear-gradient(180deg,#fffaf1,#fdf1de);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+    .mood-bar{flex:1 1 0;min-width:4px;border-radius:4px 4px 2px 2px;opacity:.85}.mood-bar.triggered{opacity:1;box-shadow:0 0 0 2px rgba(91,42,74,.35)}
+    .mood-empty{color:var(--ink-soft);font-size:.92rem;align-self:center;margin:0 auto;text-align:center}
+    .mood-legend{display:flex;flex-wrap:wrap;gap:7px 14px;margin-top:12px;font-size:.85rem;color:var(--ink-soft)}
+    .mood-legend .item{display:inline-flex;align-items:center;gap:6px;text-transform:capitalize}.mood-legend .swatch{width:9px;height:9px}
+    details.settings{padding:0;overflow:hidden}details.settings summary{cursor:pointer;padding:18px 22px;font-weight:700;color:var(--plum-deep);list-style:none}
+    details.settings summary::-webkit-details-marker{display:none}.settings-body{padding:0 22px 22px}
+    .field{display:flex;flex-direction:column;gap:7px}.field label{font-size:.88rem;font-weight:650;color:var(--ink-soft)}
+    .field input,.field select,.field textarea{border:1px solid var(--line);border-radius:13px;padding:11px 14px;background:#fff;width:100%}
+    .field input:focus,.field select:focus,.field textarea:focus{outline:none;border-color:#d9b98f;box-shadow:0 0 0 3px rgba(226,96,63,.18)}
+    .chat-card{display:flex;flex-direction:column;padding:0;overflow:hidden}
+    .chat-head{display:flex;align-items:center;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fffaf1,var(--card))}
+    .chat-head h2{margin:0}.chat-head .sub{margin:2px 0 0}
+    .messages{flex:1;overflow-y:auto;padding:20px 22px;display:flex;flex-direction:column;gap:14px;min-height:320px;max-height:min(58vh,560px)}
+    .msg-row{display:flex;gap:10px;align-items:flex-end}.msg-row.mine{flex-direction:row-reverse}.avatar-slot{flex:none;width:34px}
+    .bubble{max-width:82%;padding:11px 15px;border-radius:18px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.98rem}
+    .msg-row.theirs .bubble{background:#f7ecdc;border:1px solid var(--line);border-bottom-left-radius:6px}
+    .msg-row.mine .bubble{background:linear-gradient(135deg,var(--plum),#6d3659);color:#fdf0e6;border-bottom-right-radius:6px}
+    .msg-row.checkin .bubble{background:linear-gradient(150deg,#fff3e2,#fde3d8);border:1px solid #f0c4ae}
+    .checkin-tag{font-size:.74rem;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--coral);margin-bottom:6px}
+    .chat-empty{text-align:center;color:var(--ink-soft);padding:34px 18px;line-height:1.6}.chat-empty .rudy-face{margin:0 auto 14px}
+    .composer{display:flex;gap:10px;align-items:flex-end;padding:14px 18px 18px;border-top:1px solid var(--line);background:#fffaf1}
+    .composer textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:16px;padding:12px 15px;background:#fff;line-height:1.45}
+    .auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px 18px}
+    .auth-card{width:100%;max-width:440px;background:var(--card);border:1px solid var(--line);border-radius:28px;box-shadow:var(--shadow);padding:38px 36px 32px;text-align:center}
+    .auth-card h1{margin:0;font-size:2.3rem;color:var(--plum-deep)}.tagline{margin:8px 0 26px;color:var(--ink-soft);line-height:1.55}
+    .auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#f7ecdc;border:1px solid var(--line);border-radius:999px;padding:5px;margin-bottom:22px}
+    .auth-tabs button{border:none;background:transparent;cursor:pointer;padding:9px 10px;border-radius:999px;font-weight:700;color:var(--ink-soft)}
+    .auth-tabs button.active{background:var(--plum);color:#fdf0e6}
+    .auth-form{display:flex;flex-direction:column;gap:16px;text-align:left}.auth-form .btn{width:100%;padding:13px 20px}
+    .auth-foot{margin:20px 0 0;font-size:.85rem;color:var(--ink-soft);line-height:1.55}
+    @media(max-width:920px){.layout{grid-template-columns:1fr}.messages{max-height:52vh;min-height:260px}.shell{padding:20px 14px 36px}.brand p{display:none}}
+    @media(max-width:640px){.expression-overlay{padding-right:104px}.expression-chip{min-width:0}}
+    /* --- Mote the pet (mirrors frontend/src/pet.css) --- */
+    /* Mote, Rudy's tiny pet. Pure CSS/SVG, driven by expression + confidence.
+   --energy (0..1, set inline from detector confidence) scales amplitude
+   and speed: a faint read is a gentle reaction, a sure read is a big one. */
+
+.pet {
+  margin: 0;
+  width: 132px;
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+}
+.pet-stage {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  margin: 0 auto;
+}
+.pet-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  /* whole-creature motion lives here; parts animate inside */
+  animation: pet-idle 3.2s ease-in-out infinite;
+  transform-origin: 50% 92%;
+  transition: filter 0.6s ease;
+}
+.pet-shadow {
+  position: absolute;
+  left: 50%; bottom: 2px;
+  width: 74px; height: 13px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(28, 12, 24, 0.4), transparent 70%);
+  transform: translateX(-50%);
+  animation: pet-shadow 3.2s ease-in-out infinite;
+}
+.pet-caption {
+  margin-top: 2px;
+  display: inline-block;
+  background: rgba(255, 250, 242, 0.92);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.78rem;
+  color: #6d5462;
+  box-shadow: 0 6px 16px rgba(20, 6, 16, 0.28);
+  white-space: nowrap;
+}
+.pet-caption strong { color: #42203a; }
+
+/* ---- body parts ---- */
+.pet-body {
+  fill: #7fae7a;
+  transition: fill 0.8s ease;
+}
+.pet-belly { fill: #eef3df; transition: fill 0.8s ease; }
+.pet-ear { fill: #6b9a66; transition: fill 0.8s ease, transform 0.6s ease; transform-origin: 50% 100%; }
+.pet-tail {
+  fill: none; stroke: #6b9a66; stroke-width: 6; stroke-linecap: round;
+  transition: stroke 0.8s ease;
+  transform-origin: 88px 92px;
+  animation: pet-tail 2.6s ease-in-out infinite;
+}
+.pet-arm {
+  fill: none; stroke: #6b9a66; stroke-width: 8; stroke-linecap: round;
+  transition: stroke 0.8s ease, transform 0.5s ease;
+}
+.arm-l { transform-origin: 30px 74px; }
+.arm-r { transform-origin: 90px 74px; }
+.pet-foot { fill: #5c8a58; transition: fill 0.8s ease, transform 0.4s ease; }
+.pet-cheek { fill: #f2a18c; opacity: 0.55; transition: opacity 0.6s ease; }
+.pet-eye { fill: #2c1a26; transition: transform 0.35s ease; }
+.pet-glint { fill: #fff6ea; }
+.pet-eyes { transform-origin: 60px 62px; animation: pet-blink 4.6s ease-in-out infinite; }
+.pet-brow {
+  fill: none; stroke: #2c1a26; stroke-width: 3; stroke-linecap: round;
+  opacity: 0; transition: opacity 0.4s ease, transform 0.4s ease;
+}
+.brow-l { transform-origin: 48px 52px; }
+.brow-r { transform-origin: 72px 52px; }
+.pet-mouth {
+  fill: none; stroke: #2c1a26; stroke-width: 3; stroke-linecap: round;
+  opacity: 0; transition: opacity 0.35s ease;
+}
+.mouth-happy, .mouth-surprise, .mouth-fear { fill: #7c2d3e; stroke: none; }
+.pet-tongue { fill: #e58aa5; opacity: 0; transition: opacity 0.35s ease, transform 0.4s ease; transform-origin: 60px 80px; }
+.pet-sprout path:first-child { fill: none; stroke: #5c8a58; stroke-width: 3; stroke-linecap: round; }
+.pet-star { fill: #e9b44c; stroke: #c98a2b; stroke-width: 1; transform-origin: 70px 21px; animation: pet-star 3.2s ease-in-out infinite; }
+
+/* mouth selection per mood */
+.pet-happy .mouth-happy,
+.pet-sad .mouth-sad,
+.pet-angry .mouth-angry,
+.pet-surprise .mouth-surprise,
+.pet-fear .mouth-fear,
+.pet-disgust .mouth-disgust,
+.pet-neutral .mouth-neutral,
+.pet-idle .mouth-neutral { opacity: 1; }
+
+/* ---- floating bits ---- */
+.pet-bit {
+  position: absolute;
+  opacity: 0;
+  font-weight: 800;
+  pointer-events: none;
+}
+.pet-bit.note { color: #ffd9a8; font-size: 20px; text-shadow: 0 2px 8px rgba(20,6,16,.45); }
+.pet-bit.note.n1 { left: 6px; top: 34px; }
+.pet-bit.note.n2 { right: 4px; top: 22px; font-size: 24px; }
+.pet-bit.note.n3 { right: 16px; top: 52px; font-size: 16px; }
+.pet-bit.heart { right: 10px; top: 40px; color: #f28ba8; font-size: 18px; text-shadow: 0 2px 8px rgba(20,6,16,.4); }
+.pet-bit.steam {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,250,242,.95), rgba(255,250,242,0) 70%);
+}
+.pet-bit.steam.s1 { left: 14px; top: 16px; }
+.pet-bit.steam.s2 { right: 14px; top: 10px; }
+.pet-bit.zzz { right: 18px; top: 14px; color: #e8cdb8; font-size: 17px; font-style: italic; }
+.pet-bit.bang { right: 12px; top: 8px; color: #ffb59d; font-size: 26px; text-shadow: 0 2px 8px rgba(20,6,16,.5); }
+
+/* ================= moods ================= */
+
+/* neutral / idle — gentle bob, blinking, sprout sway */
+@keyframes pet-idle {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-4px) rotate(-1deg); }
+}
+@keyframes pet-shadow {
+  0%, 100% { transform: translateX(-50%) scaleX(1); opacity: 0.85; }
+  50% { transform: translateX(-50%) scaleX(0.88); opacity: 0.65; }
+}
+@keyframes pet-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+}
+@keyframes pet-tail {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(9deg); }
+}
+@keyframes pet-star {
+  0%, 100% { transform: rotate(-8deg) scale(1); }
+  50% { transform: rotate(10deg) scale(1.12); }
+}
+.pet-idle .pet-body { fill: #93a88e; }
+.pet-idle .pet-ear, .pet-idle .pet-arm { fill: #7e9479; stroke: #7e9479; }
+.pet-idle .pet-tail { stroke: #7e9479; animation-duration: 4.5s; }
+.pet-idle .pet-svg { animation-duration: 4.4s; }
+.pet-idle .pet-eyes { animation-duration: 3.4s; }
+.pet-idle .zzz { animation: pet-float 3.4s ease-in-out infinite; }
+.pet-neutral .pet-body { fill: #7fae7a; }
+
+/* happy — full dance: bounce, wiggle, arms up, notes flying.
+   --energy shortens the beat and grows the bounce. */
+.pet-happy .pet-body { fill: #86c06c; }
+.pet-happy .pet-ear, .pet-happy .pet-arm { fill: #6fa855; stroke: #6fa855; }
+.pet-happy .pet-tail { stroke: #6fa855; animation-duration: 0.7s; }
+.pet-happy .pet-svg {
+  animation: pet-dance calc(0.95s - var(--energy) * 0.35s) ease-in-out infinite;
+}
+.pet-happy .pet-shadow { animation-duration: calc(0.95s - var(--energy) * 0.35s); }
+.pet-happy .arm-l { transform: rotate(128deg); animation: pet-wave-l 0.5s ease-in-out infinite alternate; }
+.pet-happy .arm-r { transform: rotate(-128deg); animation: pet-wave-r 0.5s ease-in-out infinite alternate-reverse; }
+.pet-happy .pet-cheek { opacity: 0.9; }
+.pet-happy .pet-eyes { animation: none; transform: scaleY(0.55) translateY(2px); } /* happy crescents */
+.pet-happy .note { animation: pet-float 1.6s ease-out infinite; }
+.pet-happy .note.n2 { animation-delay: 0.45s; }
+.pet-happy .note.n3 { animation-delay: 0.9s; }
+@keyframes pet-dance {
+  0%, 100% { transform: translateY(0) rotate(-4deg) scale(1, 0.97); }
+  30% { transform: translateY(calc(-13px * var(--energy) - 3px)) rotate(3deg) scale(0.98, 1.04); }
+  55% { transform: translateY(0) rotate(4deg) scale(1.03, 0.95); }
+  78% { transform: translateY(calc(-9px * var(--energy) - 2px)) rotate(-3deg) scale(0.99, 1.03); }
+}
+@keyframes pet-wave-l { from { transform: rotate(112deg); } to { transform: rotate(146deg); } }
+@keyframes pet-wave-r { from { transform: rotate(-112deg); } to { transform: rotate(-146deg); } }
+@keyframes pet-float {
+  0% { opacity: 0; transform: translateY(8px) rotate(-6deg) scale(0.8); }
+  30% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-30px) rotate(10deg) scale(1.15); }
+}
+
+/* sad — droop: ears down, body sinks, slow sway, one offered heart */
+.pet-sad .pet-body { fill: #7d94a8; }
+.pet-sad .pet-belly { fill: #e3e9ee; }
+.pet-sad .pet-ear { fill: #68809a; transform: rotate(38deg) translateY(4px); }
+.pet-sad .ear-r { transform: rotate(-38deg) translateY(4px); }
+.pet-sad .pet-arm { stroke: #68809a; }
+.pet-sad .pet-tail { stroke: #68809a; animation-duration: 5s; }
+.pet-sad .pet-svg { animation: pet-droop 4.2s ease-in-out infinite; }
+.pet-sad .pet-cheek { opacity: 0.25; }
+.pet-sad .pet-brow { opacity: 1; }
+.pet-sad .brow-l { transform: rotate(-24deg) translateY(-2px); }
+.pet-sad .brow-r { transform: rotate(24deg) translateY(-2px); }
+.pet-sad .pet-eyes { animation-duration: 6s; transform: translateY(2.5px); }
+.pet-sad .heart { animation: pet-heart 3.6s ease-in-out infinite; }
+@keyframes pet-droop {
+  0%, 100% { transform: translateY(3px) rotate(-1.6deg) scale(1.01, 0.96); }
+  50% { transform: translateY(5px) rotate(1.6deg) scale(1.02, 0.94); }
+}
+@keyframes pet-heart {
+  0%, 100% { opacity: 0; transform: translateY(6px) scale(0.7); }
+  35%, 70% { opacity: 1; transform: translateY(-6px) scale(1.05); }
+}
+
+/* angry — grumble: red, stomping shake, steam, brows down */
+.pet-angry .pet-body { fill: #c96a52; }
+.pet-angry .pet-belly { fill: #f6e3d3; }
+.pet-angry .pet-ear { fill: #b3553f; transform: rotate(-14deg); }
+.pet-angry .ear-r { transform: rotate(14deg); }
+.pet-angry .pet-arm { stroke: #b3553f; }
+.pet-angry .arm-l { transform: rotate(52deg); }
+.pet-angry .arm-r { transform: rotate(-52deg); }
+.pet-angry .pet-tail { stroke: #b3553f; animation-duration: 0.45s; }
+.pet-angry .pet-svg {
+  animation: pet-grumble calc(0.42s - var(--energy) * 0.14s) ease-in-out infinite;
+}
+.pet-angry .pet-brow { opacity: 1; }
+.pet-angry .brow-l { transform: rotate(30deg) translateY(3px); }
+.pet-angry .brow-r { transform: rotate(-30deg) translateY(3px); }
+.pet-angry .pet-cheek { fill: #e2603f; opacity: 0.85; }
+.pet-angry .steam { animation: pet-steam 1.5s ease-out infinite; }
+.pet-angry .steam.s2 { animation-delay: 0.7s; }
+@keyframes pet-grumble {
+  0%, 100% { transform: translate(0, 1px) rotate(-1.4deg) scale(1.02, 0.97); }
+  25% { transform: translate(calc(-2.4px * var(--energy)), -2px) rotate(1.2deg); }
+  55% { transform: translate(calc(2.4px * var(--energy)), 1px) rotate(-1deg) scale(1.03, 0.96); }
+  80% { transform: translate(calc(-1.6px * var(--energy)), -3px) rotate(1.6deg); }
+}
+@keyframes pet-steam {
+  0% { opacity: 0; transform: translateY(6px) scale(0.6); }
+  35% { opacity: 0.95; }
+  100% { opacity: 0; transform: translateY(-24px) scale(1.7); }
+}
+
+/* fear — shrink and tremble, ears flat, eyes wide */
+.pet-fear .pet-body { fill: #a58fc0; }
+.pet-fear .pet-belly { fill: #ece5f4; }
+.pet-fear .pet-ear { fill: #8d76ad; transform: rotate(52deg) translateY(6px); }
+.pet-fear .ear-r { transform: rotate(-52deg) translateY(6px); }
+.pet-fear .pet-arm { stroke: #8d76ad; }
+.pet-fear .arm-l { transform: rotate(-38deg); }
+.pet-fear .arm-r { transform: rotate(38deg); }
+.pet-fear .pet-tail { stroke: #8d76ad; animation: none; transform: rotate(-16deg); }
+.pet-fear .pet-svg {
+  animation: pet-tremble calc(0.3s - var(--energy) * 0.1s) linear infinite;
+}
+.pet-fear .pet-eye { transform: scale(1.45); }
+.pet-fear .pet-brow { opacity: 1; }
+.pet-fear .brow-l { transform: rotate(-18deg) translateY(-4px); }
+.pet-fear .brow-r { transform: rotate(18deg) translateY(-4px); }
+.pet-fear .pet-cheek { opacity: 0.2; }
+@keyframes pet-tremble {
+  0%, 100% { transform: translate(0, 6px) scale(0.88, 0.86); }
+  25% { transform: translate(calc(1.6px * var(--energy)), 6px) scale(0.88, 0.86); }
+  50% { transform: translate(calc(-1.6px * var(--energy)), 7px) scale(0.87, 0.85); }
+  75% { transform: translate(calc(1.2px * var(--energy)), 5px) scale(0.88, 0.86); }
+}
+
+/* surprise — startle jump, arms flung, eyes huge, "!" */
+.pet-surprise .pet-body { fill: #e0b45c; }
+.pet-surprise .pet-belly { fill: #faf0d7; }
+.pet-surprise .pet-ear { fill: #c99a3f; transform: rotate(-20deg) translateY(-3px); }
+.pet-surprise .ear-r { transform: rotate(20deg) translateY(-3px); }
+.pet-surprise .pet-arm { stroke: #c99a3f; }
+.pet-surprise .arm-l { transform: rotate(150deg); }
+.pet-surprise .arm-r { transform: rotate(-150deg); }
+.pet-surprise .pet-tail { stroke: #c99a3f; animation-duration: 0.5s; }
+.pet-surprise .pet-svg { animation: pet-startle 1.15s ease-in-out infinite; }
+.pet-surprise .pet-eye { transform: scale(1.6); }
+.pet-surprise .pet-brow { opacity: 1; transform: translateY(-5px); }
+.pet-surprise .bang { animation: pet-bang 1.15s ease-in-out infinite; }
+@keyframes pet-startle {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  18% { transform: translateY(calc(-16px * var(--energy) - 4px)) scale(0.94, 1.08) rotate(-2deg); }
+  38% { transform: translateY(0) scale(1.05, 0.92); }
+  55% { transform: translateY(calc(-7px * var(--energy) - 2px)) scale(0.97, 1.04) rotate(2deg); }
+  72% { transform: translateY(0) scale(1.02, 0.97); }
+}
+@keyframes pet-bang {
+  0%, 100% { opacity: 0; transform: translateY(8px) scale(0.7) rotate(-8deg); }
+  20%, 60% { opacity: 1; transform: translateY(-4px) scale(1.15) rotate(6deg); }
+}
+
+/* disgust — green wobble, tongue out, one eye squinting */
+.pet-disgust .pet-body { fill: #9aa653; }
+.pet-disgust .pet-belly { fill: #eef0d8; }
+.pet-disgust .pet-ear { fill: #828c42; transform: rotate(18deg); }
+.pet-disgust .ear-r { transform: rotate(-30deg); }
+.pet-disgust .pet-arm { stroke: #828c42; }
+.pet-disgust .arm-l { transform: rotate(30deg); }
+.pet-disgust .arm-r { transform: rotate(-64deg); }
+.pet-disgust .pet-tail { stroke: #828c42; animation-duration: 1.1s; }
+.pet-disgust .pet-svg { animation: pet-wobble 1.5s ease-in-out infinite; }
+.pet-disgust .eye-l { transform: scaleY(0.35); }
+.pet-disgust .pet-brow { opacity: 1; }
+.pet-disgust .brow-l { transform: rotate(20deg) translateY(2px); }
+.pet-disgust .brow-r { transform: rotate(-8deg) translateY(-3px); }
+.pet-disgust .pet-tongue { opacity: 1; animation: pet-tongue 1.5s ease-in-out infinite; }
+.pet-disgust .pet-cheek { fill: #b7bd6d; opacity: 0.7; }
+@keyframes pet-wobble {
+  0%, 100% { transform: rotate(-3.4deg) translateY(1px) scale(1.01, 0.98); }
+  50% { transform: rotate(3.4deg) translateY(-2px) scale(0.99, 1.01); }
+}
+@keyframes pet-tongue {
+  0%, 100% { transform: scaleY(0.75) rotate(-4deg); }
+  50% { transform: scaleY(1.2) rotate(4deg); }
+}
+
+/* small screens: Mote shrinks so she never covers your face */
+@media (max-width: 640px) {
+  .pet { width: 96px; }
+  .pet-stage { width: 96px; height: 96px; }
+  .pet-caption { font-size: 0.7rem; padding: 3px 9px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-svg, .pet-shadow, .pet-tail, .pet-eyes, .pet-star,
+  .pet-bit, .pet-tongue, .arm-l, .arm-r {
+    animation: none !important;
+  }
+  .pet-bit { display: none; }
+}
+
   </style>
 </head>
 <body>
-  <h1>Rudy</h1>
-  <p id="status" role="status"></p>
-  <section id="auth">
-    <h2>Sign in or register</h2>
-    <label>Username <input id="username" autocomplete="username"></label>
-    <label>Password <input id="password" type="password" autocomplete="current-password"></label>
-    <button id="login">Sign in</button>
-    <button id="register">Register</button>
-    <p>Use at least 12 characters for your password.</p>
-  </section>
-  <main id="app" hidden>
-    <button id="logout">Sign out</button>
-    <h2>Chat</h2>
-    <div id="messages" aria-live="polite"></div>
-    <form id="chat"><input id="message" maxlength="2000" required aria-label="Message"><button>Send</button></form>
-    <h2>Expression check-in</h2>
-    <p>Camera access is optional and opt-in. While the camera runs, a small frame is analyzed about once a second locally; images are never saved or sent to OpenAI, only expression numbers are stored. Predictions may be inaccurate. (This is the no-build fallback page; the React app in frontend/ is the main UI.)</p>
-    <button id="camera">Start camera</button>
-    <button id="capture" disabled>Check expression now</button> <span id="prediction" aria-live="polite"></span>
-    <button id="stop" disabled>Stop camera</button>
-    <video id="video" autoplay playsinline muted></video>
-    <h2>Personal context</h2>
-    <p>Saved memories and skills are included in your chat context.</p>
-    <form id="context"><input id="context-text" maxlength="2000" required aria-label="Memory or skill">
-      <select id="context-kind" aria-label="Context type"><option value="memories">Memory</option><option value="skills">Skill</option></select>
-      <button>Save</button>
-    </form>
-  </main>
+  <div class="auth-wrap" id="auth-wrap">
+    <main class="auth-card">
+      <div class="rudy-face large" aria-hidden="true"><span class="eye left"></span><span class="eye right"></span><span class="smile"></span></div>
+      <h1>Rudy</h1>
+      <p class="tagline">A small companion who sits with you, notices how your face is doing, and checks in when something sticks around.</p>
+      <div class="auth-tabs" role="tablist" aria-label="Sign in or create account">
+        <button type="button" id="tab-login" class="active">Sign in</button>
+        <button type="button" id="tab-register">Create account</button>
+      </div>
+      <div class="notice error" id="auth-error" role="alert" hidden></div>
+      <form class="auth-form" id="auth-form">
+        <div class="field"><label for="username">Username</label>
+          <input id="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocomplete="username" placeholder="goblinita"></div>
+        <div class="field"><label for="password">Password</label>
+          <input id="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password" placeholder="At least 12 characters"></div>
+        <button class="btn btn-primary" id="auth-submit">Come sit with Rudy</button>
+      </form>
+      <p class="auth-foot">Right after you sign in, Rudy will ask for camera access once. Frames are analyzed on this machine and never saved — only expression numbers are kept.</p>
+    </main>
+  </div>
+
+  <div class="shell" id="app" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <div class="rudy-face" aria-hidden="true"><span class="eye left"></span><span class="eye right"></span><span class="smile"></span></div>
+        <div><h1>Rudy</h1><p>Here, noticing, not diagnosing.</p></div>
+      </div>
+      <div class="spacer"></div>
+      <span class="pill" id="camera-pill" role="status"><span class="dot"></span><span id="camera-pill-text">Camera off</span></span>
+      <button class="btn btn-ghost btn-small" id="logout">Sign out</button>
+    </header>
+
+    <div class="layout">
+      <div class="column">
+        <section class="card" aria-label="Camera and live expression">
+          <h2>Just being here</h2>
+          <p class="sub">Rudy glances about once a second. If an expression holds for a few seconds, he'll gently check in — then give you space.</p>
+          <div class="notice warn" id="camera-notice" role="status" hidden></div>
+          <div class="notice good" id="checkin-notice" role="status" hidden></div>
+          <div class="camera-frame">
+            <video id="video" autoplay playsinline muted aria-label="Your camera preview"></video>
+            <div class="vignette"></div>
+            <div class="camera-placeholder" id="camera-placeholder" hidden>
+              <div class="spinner" id="camera-spinner" hidden></div>
+              <p class="title" id="placeholder-title"></p>
+              <p id="placeholder-text"></p>
+              <button class="btn btn-primary" id="placeholder-action" hidden></button>
+            </div>
+            <div class="pet-corner"><figure
+      class="pet pet-idle" id="pet"
+      aria-label="Mote, Rudy's tiny pet"
+      title="Mote"
+    >
+      <div class="pet-stage" aria-hidden="true">
+        
+        <span class="pet-bit note n1">♪</span>
+        <span class="pet-bit note n2">♫</span>
+        <span class="pet-bit note n3">♪</span>
+        <span class="pet-bit heart">♥</span>
+        <span class="pet-bit steam s1" />
+        <span class="pet-bit steam s2" />
+        <span class="pet-bit zzz">z</span>
+        <span class="pet-bit bang">!</span>
+
+        <svg class="pet-svg" viewBox="0 0 120 120" role="img" aria-hidden="true">
+          
+          <path class="pet-tail" d="M88 92 q22 2 20 -16 q-1 -9 -9 -10" />
+          
+          <ellipse class="pet-foot foot-l" cx="44" cy="108" rx="11" ry="5" />
+          <ellipse class="pet-foot foot-r" cx="76" cy="108" rx="11" ry="5" />
+          
+          <path class="pet-arm arm-l" d="M30 74 q-16 4 -18 18" />
+          <path class="pet-arm arm-r" d="M90 74 q16 4 18 18" />
+          
+          <path class="pet-ear ear-l" d="M34 34 q-14 -18 -4 -30 q12 8 14 24 z" />
+          <path class="pet-ear ear-r" d="M86 34 q14 -18 4 -30 q-12 8 -14 24 z" />
+          
+          <ellipse class="pet-body" cx="60" cy="72" rx="34" ry="38" />
+          <ellipse class="pet-belly" cx="60" cy="84" rx="20" ry="24" />
+          
+          <circle class="pet-cheek cheek-l" cx="38" cy="72" r="6" />
+          <circle class="pet-cheek cheek-r" cx="82" cy="72" r="6" />
+          
+          <path class="pet-brow brow-l" d="M42 52 q7 -4 13 -1" />
+          <path class="pet-brow brow-r" d="M65 51 q6 -3 13 1" />
+          
+          <g class="pet-eyes">
+            <circle class="pet-eye eye-l" cx="48" cy="62" r="4.6" />
+            <circle class="pet-eye eye-r" cx="72" cy="62" r="4.6" />
+            <circle class="pet-glint glint-l" cx="49.6" cy="60.4" r="1.5" />
+            <circle class="pet-glint glint-r" cx="73.6" cy="60.4" r="1.5" />
+          </g>
+          
+          <path class="pet-mouth mouth-happy" d="M48 74 q12 12 24 0 q-3 10 -12 10 q-9 0 -12 -10 z" />
+          <path class="pet-mouth mouth-sad" d="M50 84 q10 -8 20 0" />
+          <path class="pet-mouth mouth-angry" d="M50 82 l5 -4 l5 4 l5 -4 l5 4" />
+          <ellipse class="pet-mouth mouth-surprise" cx="60" cy="80" rx="5" ry="7" />
+          <ellipse class="pet-mouth mouth-fear" cx="60" cy="81" rx="7" ry="3.4" />
+          <path class="pet-mouth mouth-disgust" d="M50 78 q5 4 10 0 q5 -4 10 0" />
+          <path class="pet-mouth mouth-neutral" d="M52 79 q8 5 16 0" />
+          
+          <path class="pet-tongue" d="M56 80 q4 12 8 0 q-4 3 -8 0 z" />
+          
+          <g class="pet-sprout">
+            <path d="M60 36 q0 -10 6 -14" />
+            <path class="pet-star" d="M70 14 l2.2 4.6 5 .7 -3.6 3.5 .9 5 -4.5 -2.4 -4.5 2.4 .9 -5 -3.6 -3.5 5 -.7 z" />
+          </g>
+        </svg>
+        <div class="pet-shadow" />
+      </div>
+      <figcaption class="pet-caption" id="pet-caption">
+        <strong>Mote</strong> · waiting for you
+      </figcaption>
+    </figure></div>
+            <div class="expression-overlay" id="expression-overlay" hidden>
+              <div class="expression-chip">
+                <div class="label-row"><span class="swatch" id="chip-swatch"></span><span class="label" id="chip-label">Looking…</span><span class="pct" id="chip-pct"></span></div>
+                <div class="confidence-track"><div class="confidence-fill" id="chip-fill" style="width:4%"></div></div>
+                <div class="hint" id="chip-hint">First read takes a second or two.</div>
+              </div>
+            </div>
+          </div>
+          <div class="camera-controls">
+            <button class="btn btn-ghost btn-small" id="pause" hidden>Pause camera</button>
+            <button class="btn btn-ghost btn-small" id="capture" hidden>Check my expression now</button>
+            <div class="spacer"></div>
+            <span class="pill">🔒 frames never saved</span>
+          </div>
+          <p class="privacy-note">A small frame is analyzed about once a second on this machine. Images are never saved or sent to OpenAI — only expression numbers are stored. Predictions can be wrong; Rudy knows that.</p>
+        </section>
+
+        <section class="card" aria-label="Recent mood">
+          <h2>Lately, in expressions</h2>
+          <p class="sub">Your most recent reads, oldest to newest. Taller means Rudy was surer; outlined bars are moments he checked in.</p>
+          <div class="mood-strip" id="mood-strip"><p class="mood-empty">Nothing yet — once the camera has watched a little, your expression trail will grow here.</p></div>
+          <div class="mood-legend" id="mood-legend"></div>
+        </section>
+
+        <details class="card settings">
+          <summary>Things Rudy should remember</summary>
+          <div class="settings-body">
+            <p class="sub">Memories and skills you save here are included in Rudy's context, so his check-ins can actually be informed.</p>
+            <div class="notice good" id="context-status" role="status" hidden></div>
+            <form id="context-form" style="display:flex;flex-direction:column;gap:10px">
+              <div class="field"><label for="context-text">Memory or skill</label>
+                <textarea id="context-text" rows="3" required maxlength="2000" placeholder="e.g. Work has been mostly coordination lately; I miss real engineering."></textarea></div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <div class="field" style="flex:0 1 200px"><label for="context-kind">Kind</label>
+                  <select id="context-kind"><option value="memories">Memory</option><option value="skills">Skill</option></select></div>
+                <button class="btn btn-plum" style="align-self:flex-end">Save for Rudy</button>
+              </div>
+            </form>
+          </div>
+        </details>
+      </div>
+
+      <section class="card chat-card" aria-label="Chat with Rudy">
+        <div class="chat-head">
+          <div class="rudy-face small" aria-hidden="true"><span class="eye left"></span><span class="eye right"></span><span class="smile"></span></div>
+          <div><h2>Talk with Rudy</h2><p class="sub">He remembers your chats, moods, and what you save for him.</p></div>
+        </div>
+        <div class="messages" id="messages" aria-live="polite"></div>
+        <div class="notice error" id="chat-error" role="alert" style="margin:0 18px" hidden></div>
+        <form class="composer" id="chat-form">
+          <textarea id="draft" rows="1" required maxlength="2000" aria-label="Message Rudy" placeholder="Tell Rudy what's going on…"></textarea>
+          <button class="btn btn-primary" id="send">Send</button>
+        </form>
+      </section>
+    </div>
+  </div>
+
   <script>
     const $ = id => document.getElementById(id);
-    let stream; let timer; let busy = false;
+    const META = {happy:["#5f7d5a","something's landing well"],happiness:["#5f7d5a","something's landing well"],
+      sad:["#5b7fa6","a heavier moment"],sadness:["#5b7fa6","a heavier moment"],
+      angry:["#c2482e","frustration in the room"],anger:["#c2482e","frustration in the room"],
+      fear:["#8a5fa0","something feels uncertain"],disgust:["#7d7a3a","that one didn't sit right"],
+      surprise:["#c98a2b","caught off guard"],neutral:["#a08b74","steady, just being"]};
+    const meta = e => META[(e||"").toLowerCase()] || ["#a08b74","Rudy's best guess, not a diagnosis"];
+    const PET_MOODS = {happy:"happy",happiness:"happy",sad:"sad",sadness:"sad",angry:"angry",anger:"angry",
+      fear:"fear",disgust:"disgust",surprise:"surprise",neutral:"neutral"};
+    const PET_CAPTIONS = {happy:"dancing with you ♪",sad:"sitting with you",angry:"grumbling in solidarity",
+      fear:"hiding a little",disgust:"ew. agreed.",surprise:"!!",neutral:"just vibing",idle:"waiting for you"};
+
+    let authMode = "login", stream = null, timer = null, busy = false, cameraStarted = false;
+    let errorStreak = 0;
+    const smooth = {expression:null, confidence:0, candidate:null, count:0};
+    const checkIns = new Set();
+
     async function api(path, options = {}) {
       const response = await fetch(path, options);
-      const data = await response.json();
-      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Request failed");
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { const e = new Error(typeof data.detail === "string" ? data.detail : "Request failed"); e.status = response.status; throw e; }
       return data;
     }
-    function showError(error) { $("status").textContent = error.message; }
-    function json(body) { return {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}; }
-    function addMessage(role, content) {
-      const line = document.createElement("p");
-      line.className = "message";
-      line.textContent = `${role}: ${content}`;
-      $("messages").appendChild(line);
+    const json = body => ({method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+
+    function setPet(expression, confidence, active) {
+      const mood = active ? (PET_MOODS[(expression||"").toLowerCase()] || "idle") : "idle";
+      const pet = $("pet");
+      pet.className = "pet pet-" + mood;
+      pet.style.setProperty("--energy", Math.max(0.15, Math.min(1, confidence || 0)));
+      $("pet-caption").innerHTML = "<strong>Mote</strong> · " + PET_CAPTIONS[mood];
     }
-    async function load() {
-      const messages = await api("/api/messages");
-      $("messages").replaceChildren();
-      messages.forEach(m => addMessage(m.role, m.content));
-      $("auth").hidden = true; $("app").hidden = false; $("status").textContent = "";
+
+    function renderMessages(messages) {
+      const box = $("messages"); box.replaceChildren();
+      if (!messages.length) {
+        const empty = document.createElement("div"); empty.className = "chat-empty";
+        empty.innerHTML = '<div class="rudy-face" aria-hidden="true"><span class="eye left"></span><span class="eye right"></span><span class="smile"></span></div>';
+        const p = document.createElement("p");
+        p.textContent = "No conversation yet. Say hi, or just let your face do the talking — if something sticks around, Rudy will ask about it.";
+        empty.appendChild(p); box.appendChild(empty); return;
+      }
+      for (const m of messages) {
+        const mine = m.role !== "assistant";
+        const row = document.createElement("div");
+        row.className = "msg-row " + (mine ? "mine" : "theirs") + (!mine && checkIns.has(m.content) ? " checkin" : "");
+        if (!mine) {
+          const slot = document.createElement("div"); slot.className = "avatar-slot";
+          slot.innerHTML = '<div class="rudy-face small" aria-hidden="true"><span class="eye left"></span><span class="eye right"></span><span class="smile"></span></div>';
+          row.appendChild(slot);
+        }
+        const bubble = document.createElement("div"); bubble.className = "bubble";
+        if (!mine && checkIns.has(m.content)) {
+          const tag = document.createElement("div"); tag.className = "checkin-tag";
+          tag.textContent = "✦ Rudy noticed something"; bubble.appendChild(tag);
+        }
+        bubble.appendChild(document.createTextNode(m.content));
+        row.appendChild(bubble); box.appendChild(row);
+      }
+      box.scrollTop = box.scrollHeight;
     }
-    for (const action of ["login", "register"]) {
-      $(action).onclick = async () => {
-        try {
-          await api(`/api/${action}`, json({username: $("username").value, password: $("password").value}));
-          $("password").value = "";
-          await load();
-        } catch (error) { showError(error); }
-      };
+    async function loadMessages() { renderMessages(await api("/api/messages")); }
+
+    async function loadMood() {
+      let mood; try { mood = await api("/api/mood"); } catch { return; }
+      const strip = $("mood-strip"); strip.replaceChildren();
+      if (!mood.length) {
+        const p = document.createElement("p"); p.className = "mood-empty";
+        p.textContent = "Nothing yet — once the camera has watched a little, your expression trail will grow here.";
+        strip.appendChild(p); $("mood-legend").replaceChildren(); return;
+      }
+      for (const event of mood.slice(-56)) {
+        const bar = document.createElement("div");
+        bar.className = "mood-bar" + (event.triggered ? " triggered" : "");
+        bar.title = event.expression + " · " + Math.round((event.confidence||0)*100) + "%" + (event.triggered ? " · Rudy checked in" : "");
+        bar.style.height = Math.max(12, Math.round((event.confidence||0)*100)) + "%";
+        bar.style.background = meta(event.expression)[0];
+        strip.appendChild(bar);
+      }
+      const counts = {};
+      for (const e of mood) { const k = (e.expression||"unknown").toLowerCase(); counts[k] = (counts[k]||0)+1; }
+      const legend = $("mood-legend"); legend.replaceChildren();
+      for (const [expression, count] of Object.entries(counts).sort((a,b) => b[1]-a[1])) {
+        const item = document.createElement("span"); item.className = "item";
+        const sw = document.createElement("span"); sw.className = "swatch"; sw.style.background = meta(expression)[0];
+        item.append(sw, document.createTextNode(expression + " · " + count));
+        legend.appendChild(item);
+      }
     }
-    function stopCamera() {
+
+    function setCameraUI(state, notice) {
+      const pill = $("camera-pill"), text = $("camera-pill-text");
+      const labels = {live:"Rudy is with you", starting:"Opening the camera…", paused:"Camera paused",
+        denied:"Camera blocked", unavailable:"No camera found", idle:"Camera off"};
+      text.textContent = labels[state] || labels.idle;
+      pill.className = "pill" + (state === "live" ? " live" : "");
+      $("pause").hidden = state !== "live";
+      $("capture").hidden = state !== "live";
+      $("expression-overlay").hidden = state !== "live";
+      const ph = $("camera-placeholder"), action = $("placeholder-action"), spinner = $("camera-spinner");
+      if (state === "live" || state === "idle") { ph.hidden = true; }
+      else {
+        ph.hidden = false;
+        spinner.hidden = state !== "starting";
+        action.hidden = state === "starting";
+        if (state === "starting") { $("placeholder-title").textContent = "Opening your camera…";
+          $("placeholder-text").textContent = "Your browser may ask once. After that, Rudy just stays."; }
+        if (state === "denied") { $("placeholder-title").textContent = "Rudy can't see you yet";
+          $("placeholder-text").textContent = "Camera access was blocked. Allow it in your browser's site settings, then try again — or just chat; that works fine without a camera.";
+          action.textContent = "Try the camera again"; }
+        if (state === "unavailable") { $("placeholder-title").textContent = "No camera found";
+          $("placeholder-text").textContent = "Rudy couldn't find a camera on this device. Chat still works — plug one in and try again whenever.";
+          action.textContent = "Look again"; }
+        if (state === "paused") { $("placeholder-title").textContent = "Paused";
+          $("placeholder-text").textContent = "The camera is off and Rudy isn't watching. Resume whenever you're ready.";
+          action.textContent = "Resume"; }
+      }
+      if (notice !== undefined) {
+        $("camera-notice").hidden = !notice;
+        $("camera-notice").textContent = notice || "";
+      }
+      if (state !== "live") setPet(null, 0, false);
+    }
+
+    function stopStream() {
       if (timer) clearInterval(timer); timer = null;
-      if (stream) stream.getTracks().forEach(track => track.stop());
-      stream = null; $("video").srcObject = null; $("capture").disabled = true; $("stop").disabled = true;
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      stream = null; $("video").srcObject = null;
     }
-    $("logout").onclick = async () => {
-      try {
-        await api("/api/logout", {method: "POST"}); stopCamera();
-        $("app").hidden = true; $("auth").hidden = false; $("messages").replaceChildren();
-      } catch (error) { showError(error); }
-    };
-    $("chat").onsubmit = async event => {
-      event.preventDefault();
-      const content = $("message").value;
-      try {
-        await api("/api/chat", json({content})); $("message").value = ""; await load();
-      } catch (error) { showError(error); }
-    };
-    $("context").onsubmit = async event => {
-      event.preventDefault();
-      try {
-        await api(`/api/context/${$("context-kind").value}`, json({content: $("context-text").value}));
-        $("context-text").value = ""; $("status").textContent = "Saved.";
-      } catch (error) { showError(error); }
-    };
-    $("camera").onclick = async () => {
-      try {
-        stopCamera(); stream = await navigator.mediaDevices.getUserMedia({video: true, audio: false});
-        $("video").srcObject = stream; $("capture").disabled = false; $("stop").disabled = false;
-        timer = setInterval(() => analyze(false), 1000);
-      } catch (error) { showError(error); }
-    };
-    $("stop").onclick = stopCamera;
+
     async function analyze(manual) {
-      if (busy || !$("video").videoWidth) return;
+      const video = $("video");
+      if (!video.videoWidth || busy) return;
       busy = true;
       try {
         const canvas = document.createElement("canvas");
         canvas.width = 320;
-        canvas.height = Math.round($("video").videoHeight / $("video").videoWidth * 320);
-        canvas.getContext("2d").drawImage($("video"), 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", .8));
+        canvas.height = Math.round(video.videoHeight / video.videoWidth * 320);
+        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", .8));
         if (!blob) return;
         const result = await api("/api/expression" + (manual ? "?manual=true" : ""),
-          {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: blob});
-        $("prediction").textContent =
-          `Prediction: ${result.expression} (${Math.round(result.confidence * 100)}%)` +
-          (result.triggered ? " — Rudy checked in." : "");
-        if (result.response) await load();
-      } catch (error) { showError(error); if (!manual) stopCamera(); }
-      finally { busy = false; }
+          {method:"POST", headers:{"Content-Type":"image/jpeg"}, body:blob});
+        errorStreak = 0; setCameraUI("live", "");
+        if (!smooth.expression || result.expression === smooth.expression) {
+          smooth.expression = result.expression; smooth.candidate = null; smooth.count = 0;
+          smooth.confidence = smooth.confidence ? smooth.confidence*.55 + result.confidence*.45 : result.confidence;
+        } else if (result.confidence >= .8) {
+          smooth.expression = result.expression; smooth.confidence = result.confidence; smooth.candidate = null; smooth.count = 0;
+        } else {
+          if (smooth.candidate === result.expression) smooth.count += 1;
+          else { smooth.candidate = result.expression; smooth.count = 1; }
+          if (smooth.count >= 2) { smooth.expression = result.expression; smooth.confidence = result.confidence; smooth.candidate = null; smooth.count = 0; }
+        }
+        const [color, note] = meta(smooth.expression);
+        $("chip-swatch").style.background = color;
+        $("chip-label").textContent = smooth.expression;
+        $("chip-pct").textContent = Math.round(smooth.confidence*100) + "%";
+        $("chip-fill").style.width = Math.max(4, Math.round(smooth.confidence*100)) + "%";
+        $("chip-fill").style.background = color;
+        $("chip-hint").textContent = note;
+        setPet(smooth.expression, smooth.confidence, true);
+        if (result.triggered && result.response) {
+          checkIns.add(result.response);
+          const n = $("checkin-notice");
+          n.hidden = false;
+          n.textContent = "Rudy noticed " + result.expression + " sticking around and checked in — it's in the chat.";
+          await loadMessages(); loadMood();
+        }
+      } catch (error) {
+        if (error.status === 401) { signOutUI(); return; }
+        errorStreak += 1;
+        if (manual || errorStreak >= 3)
+          setCameraUI("live", "Rudy couldn't read that frame (" + error.message + "). He'll keep trying — chat still works.");
+      } finally { busy = false; }
     }
+
+    async function startCamera() {
+      if (!navigator.mediaDevices?.getUserMedia) { setCameraUI("unavailable"); return; }
+      setCameraUI("starting", "");
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(
+          {video:{facingMode:"user", width:{ideal:1280}, height:{ideal:960}}, audio:false});
+        $("video").srcObject = stream;
+        await $("video").play().catch(() => {});
+        setCameraUI("live", "");
+        if (timer) clearInterval(timer);
+        timer = setInterval(() => analyze(false), 1000);
+        analyze(false);
+      } catch (error) {
+        if (error.name === "NotFoundError" || error.name === "OverconstrainedError") setCameraUI("unavailable");
+        else setCameraUI("denied");
+      }
+    }
+
+    function enterApp() {
+      $("auth-wrap").hidden = true; $("app").hidden = false;
+      loadMood();
+      setInterval(loadMood, 20000);
+      // Camera starts once, automatically — one prompt at the beginning.
+      if (!cameraStarted) { cameraStarted = true; startCamera(); }
+    }
+    function signOutUI() {
+      stopStream(); cameraStarted = false;
+      smooth.expression = null; smooth.confidence = 0;
+      $("app").hidden = true; $("auth-wrap").hidden = false;
+      setCameraUI("idle", "");
+    }
+
+    for (const mode of ["login", "register"]) {
+      $("tab-" + mode).onclick = () => {
+        authMode = mode;
+        $("tab-login").classList.toggle("active", mode === "login");
+        $("tab-register").classList.toggle("active", mode === "register");
+        $("auth-submit").textContent = mode === "login" ? "Come sit with Rudy" : "Meet Rudy";
+        $("password").autocomplete = mode === "register" ? "new-password" : "current-password";
+        $("auth-error").hidden = true;
+      };
+    }
+    $("auth-form").onsubmit = async event => {
+      event.preventDefault();
+      $("auth-submit").disabled = true; $("auth-error").hidden = true;
+      try {
+        await api("/api/" + authMode, json({username:$("username").value.trim(), password:$("password").value}));
+        $("password").value = "";
+        await loadMessages();
+        enterApp();
+      } catch (error) {
+        $("auth-error").hidden = false; $("auth-error").textContent = error.message;
+      } finally { $("auth-submit").disabled = false; }
+    };
+    $("logout").onclick = async () => {
+      try { await api("/api/logout", {method:"POST"}); } catch {}
+      signOutUI();
+    };
+    $("pause").onclick = () => { stopStream(); setCameraUI("paused"); };
+    $("placeholder-action").onclick = startCamera;
     $("capture").onclick = () => analyze(true);
-    load().catch(() => {});
+    $("chat-form").onsubmit = async event => {
+      event.preventDefault();
+      const content = $("draft").value.trim(); if (!content) return;
+      $("send").disabled = true; $("chat-error").hidden = true; $("draft").value = "";
+      try {
+        await api("/api/chat", json({content}));
+        await loadMessages();
+      } catch (error) {
+        $("chat-error").hidden = false;
+        $("chat-error").textContent = "That didn't go through (" + error.message + "). Your message is back in the box.";
+        $("draft").value = content;
+        await loadMessages().catch(() => {});
+      } finally { $("send").disabled = false; $("draft").focus(); }
+    };
+    $("draft").addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("chat-form").requestSubmit(); }
+    });
+    $("context-form").onsubmit = async event => {
+      event.preventDefault();
+      const status = $("context-status");
+      try {
+        await api("/api/context/" + $("context-kind").value, json({content:$("context-text").value.trim()}));
+        $("context-text").value = "";
+        status.className = "notice good"; status.hidden = false;
+        status.textContent = $("context-kind").value === "memories" ? "Saved. Rudy will remember that." : "Saved. Rudy will keep that skill in mind.";
+      } catch (error) {
+        status.className = "notice error"; status.hidden = false; status.textContent = error.message;
+      }
+    };
+
+    setPet(null, 0, false);
+    loadMessages().then(enterApp).catch(() => {});
   </script>
 </body>
 </html>
