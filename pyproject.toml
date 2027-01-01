@@ -1,0 +1,14 @@
+[project]
+name = "rudy"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.170.9",
+    "langchain-openai==1.8.11",
+    "langgraph==1.3.6",
+    "langgraph-checkpoint-postgres==3.3.1",
+    "pillow==13.0.0",
+    "psycopg[binary]==3.3.11",
+    "ultralytics==8.4.272",
+    "uvicorn==0.58.0",
+]
