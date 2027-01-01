@@ -61,7 +61,7 @@ export default function Pet({ expression, confidence = 0, active = true }) {
         <span className="pet-bit zzz">z</span>
         <span className="pet-bit bang">!</span>
 
-        <svg className="pet-svg" viewBox="0 0 120 120" role="img" aria-hidden="true">
+        <svg className="pet-svg" viewBox="0 0 120 120" aria-hidden="true">
           {/* tail */}
           <path className="pet-tail" d="M88 92 q22 2 20 -16 q-1 -9 -9 -10" />
           {/* feet */}

@@ -30,18 +30,41 @@ Docker) is the base; everything below is the agreed POC shape.
   must pass before Rudy may interrupt again. A manual "Check expression
   now" snapshot is also available and respects the cooldown.
 - **The agent.** Rudy is a LangGraph agent with persistent memory via
-  checkpoints and a database. On a trigger he checks that memory and asks
-  an informed question. Memory consists of:
-  - chat history (database),
-  - structured tables, including a mood track (`mood_events`),
-  - saved memories/skills the user gives him (database),
-  - a memory system of files Rudy saves himself (`memory/user-<id>.md`,
-    appended after check-ins, loaded back into context).
-- **Agent tools.** While chatting Rudy can run the expression classifier on
-  the current camera frame (`check_expression`) and save things you tell
-  him (`remember`). On a trigger he may skip the check-in (`stay_quiet`)
-  when the timing is bad. Saved memories are listed on the page and can be
-  deleted there.
+  checkpoints and a database, following the deep-agent pattern (agent-owned
+  memory + skills as files) in plain LangGraph — the `deepagents` harness
+  itself was evaluated and not adopted: it brings a general filesystem /
+  shell / subagent tool suite that is heavier and broader than a local
+  companion needs, and harder to mock in tests. On a trigger Rudy checks
+  his memory and asks an informed question. Memory consists of:
+  - chat history and the mood track (`mood_events`) in the database,
+  - Rudy's own workspace files, which he manages himself through tools
+    (there is no memories/skills section in the UI — you just talk):
+    - `memory/user-<id>/MEMORY.md` — long-term memory, loaded each turn,
+    - `memory/user-<id>/skills/<slug>/SKILL.md` — learned procedures for
+      how to help; only the name+description index loads each turn, and
+      Rudy reads the full skill on demand (progressive disclosure).
+  - Legacy database `memories`/`skills` rows and the old single
+    `memory/user-<id>.md` file migrate into the workspace on first run
+    (moved, not copied). The files are plain markdown: inspect or edit
+    them by hand any time.
+- **Seeded user + mood guidance.** On startup Rudy seeds the local POC
+  user `ixi`/`123` if absent (override `SEED_USERNAME`/`SEED_PASSWORD`,
+  disable with `SEED_USER=false`; local only — change/remove before any
+  non-local use) and, into an empty workspace only, a starter
+  `MEMORY.md` plus a `Responding to moods` skill: how to respond to
+  each detected expression (angry, sad, fear, disgust, surprise, happy,
+  neutral — acknowledge first, one informed question, not a
+  therapist/alarm, uncertainty, when to stay quiet). Seeding never
+  overwrites existing files. The guidance is a tool for Rudy, not the
+  user: his system prompt tells him to call `get_mood_guidance` himself
+  before responding to a mood check-in.
+- **Agent tools.** While chatting Rudy can run the expression classifier
+  on the current camera frame (`check_expression`), save facts
+  (`remember`), search his files (`recall`), remove memories (`forget`),
+  save a recurring way you like things done (`learn_skill`), and read a
+  skill's full instructions (`read_skill`). Small in-chat notices
+  ("Remembered: …", "Learned a skill: …") show what he filed. On a
+  trigger he may skip the check-in (`stay_quiet`) when the timing is bad.
 - **Persona.** Rudy is warm, playful, and observant. He openly knows he
   watches expressions. He is not a therapist and not an alarm. Expression
   predictions are uncertain and are not a diagnosis; he never claims to
@@ -78,9 +101,13 @@ cd frontend && npm install && npm run build && cd ..
 .venv/bin/uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-Open <http://localhost:8000>, register, start watching. Camera access
+Open <http://localhost:8000> and sign in as the seeded local user
+**`ixi` / `123`** (created automatically on first startup if absent;
+passwords need only 3+ characters for now), or register another
+account. Then start watching. Camera access
 requires localhost or HTTPS. Data lives in `rudy.db` (SQLite, including
-LangGraph checkpoints) and `memory/` (Rudy's memory files); both are
+LangGraph checkpoints) and `memory/` (Rudy's agent workspace:
+`user-<id>/MEMORY.md` plus `user-<id>/skills/*/SKILL.md`); both are
 git-ignored. Delete them to start fresh.
 
 Frontend development instead of building: `cd frontend && npm run dev`
@@ -141,7 +168,7 @@ See `.env.example`. Key variables: `OPENAI_API_KEY`, `OPENAI_MODEL`,
 `DATABASE_URL` (SQLite default; `postgresql://...` also supported),
 `YOLO_MODEL_PATH`, `TRIGGER_EXPRESSIONS`, `EXPRESSION_THRESHOLD`,
 `TRIGGER_HOLD_SECONDS`, `TRIGGER_COOLDOWN_SECONDS`, `MEMORY_DIR`,
-`COOKIE_SECURE`.
+`COOKIE_SECURE`, `SEED_USERNAME`, `SEED_PASSWORD`, `SEED_USER`.
 
 ## Optional: Docker Compose + Postgres
 
@@ -159,8 +186,9 @@ default and is less tested than the local SQLite path.
 ```
 
 Tests mock the classifier and OpenAI; they cover trigger hold/cooldown/
-several expressions/threshold, mood-event writes and summary, memory-file
-round-trip, SQLite initialization, and the API endpoints. No database
+several expressions/threshold, mood-event writes and summary, agent-owned
+memory/skill files and tools, legacy DB/file migration, SQLite
+initialization, and the API endpoints. No database
 server, API key, camera, or model weights are required.
 
 ## Security notes

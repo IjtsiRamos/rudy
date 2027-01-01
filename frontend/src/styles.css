@@ -317,9 +317,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
   position: sticky; top: 20px;
 }
 .bubble-note { margin-top: 7px; font-size: 0.78rem; color: var(--ink-soft); font-style: italic; }
-.memory-list { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.memory-list li { display: flex; gap: 10px; align-items: flex-start; font-size: 0.9rem; line-height: 1.45; overflow-wrap: anywhere; }
-.memory-list span { flex: 1; min-width: 0; }
 .chat-head {
   display: flex; align-items: center; gap: 12px;
   padding: 18px 22px 14px;
@@ -420,8 +417,6 @@ details.settings summary::after {
 details.settings[open] summary::after { transform: rotate(180deg); }
 .settings-body { padding: 0 22px 22px; }
 .settings-body .sub { margin-bottom: 14px; }
-.context-form { display: flex; flex-direction: column; gap: 10px; }
-.context-form .row { display: flex; gap: 10px; flex-wrap: wrap; }
 
 .field { display: flex; flex-direction: column; gap: 7px; }
 .field label { font-size: 0.88rem; font-weight: 650; color: var(--ink-soft); }
