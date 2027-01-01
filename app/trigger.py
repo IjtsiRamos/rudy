@@ -8,9 +8,12 @@ Rules (spec, 2027-01-01, learning-robot update):
 - Several basic expressions can trigger, configurable via
   TRIGGER_EXPRESSIONS. Aliases are one mood: anger=angry, sad=sadness,
   happy=happiness.
-- An expression must hold at/above EXPRESSION_THRESHOLD for
-  TRIGGER_HOLD_SECONDS (default ~5s) so one flickery frame never
-  interrupts.
+- Fast probability-mass trigger: an EMA of the full multiclass
+  vector must stay at/above EXPRESSION_THRESHOLD while accumulating
+  TRIGGER_SCORE (default 0.85 probability-seconds) over at least
+  TRIGGER_MIN_SECONDS (default 1.2s). A strong clear expression asks
+  in ~1.2s, a borderline one in ~2s, one flickery frame never does.
+  TRIGGER_HOLD_SECONDS is accepted as a legacy alias for the minimum.
 - No double text: once Rudy has checked in about a mood, that mood
   episode is handled. The same mood continuing — even long after the
   old cooldown — never triggers again. He only asks again when the
@@ -33,6 +36,7 @@ Rules (spec, 2027-01-01, learning-robot update):
 """
 
 import logging
+import math
 import os
 import time
 
@@ -88,11 +92,22 @@ class TriggerTracker:
 
     def __init__(self, expressions=None, min_confidence=None,
                  hold_seconds=None, cooldown_seconds=None,
-                 episode_reset_seconds=None):
+                 episode_reset_seconds=None, min_seconds=None,
+                 score_threshold=None):
         self.expressions = expressions if expressions is not None else trigger_expressions()
         self.min_confidence = threshold() if min_confidence is None else min_confidence
-        self.hold_seconds = max(0.0, _env_float("TRIGGER_HOLD_SECONDS", 5, 0)
-                                if hold_seconds is None else hold_seconds)
+        # Minimum sustained time before firing (legacy hold alias).
+        self.hold_seconds = max(0.0, _env_float(
+            "TRIGGER_MIN_SECONDS",
+            _env_float("TRIGGER_HOLD_SECONDS", 1.2, 0), 0)
+            if min_seconds is None and hold_seconds is None
+            else (min_seconds if min_seconds is not None else hold_seconds))
+        self.min_seconds = self.hold_seconds
+        self.score_threshold = max(0.0, _env_float("TRIGGER_SCORE", 0.85, 0)
+                                   if score_threshold is None else score_threshold)
+        self._ema = {}
+        self._score = 0.0
+        self._last_candidate_at = None
         # Accepted for compatibility; episode rule supersedes cooldown.
         self.cooldown_seconds = max(
             0.0, _env_float("TRIGGER_COOLDOWN_SECONDS", 300, 0)
@@ -124,6 +139,7 @@ class TriggerTracker:
         sustained gap resets the handled episode."""
         self._candidate = None
         self._candidate_since = None
+        self._score = 0.0
         if self._gap_since is None:
             self._gap_since = now
         elif now - self._gap_since >= self.episode_reset_seconds:
@@ -135,38 +151,74 @@ class TriggerTracker:
         self._last_trigger_at = now
         self._candidate = None
         self._candidate_since = None
+        self._score = 0.0
         self._gap_since = None
         return True
 
     # -- public API ----------------------------------------------------
-    def observe(self, expression, confidence, now=None):
-        """Record one analyzed frame. Return True if Rudy should check in now."""
+    def observe(self, expression, confidence, now=None, probabilities=None):
+        """Record one analyzed frame. Return True if Rudy should check in now.
+
+        probabilities: full multiclass dict when available; the EMA and
+        score use the whole vector, so a mood competing at 45% against
+        neutral 40% still accumulates evidence instead of flickering.
+        """
         now = time.monotonic() if now is None else now
         expression = (expression or "").lower()
         self._note_observation(now)
+        probs = {}
+        if probabilities:
+            for name, value in probabilities.items():
+                probs[canonical(name)] = probs.get(canonical(name), 0.0) + float(value)
+        if not probs and expression:
+            probs = {canonical(expression): float(confidence)}
+        # Time-aware EMA (tau 0.45s): first read seeds it, then alpha ~= 0.59 at 400ms.
+        dt = 0.4 if self._last_candidate_at is None else max(0.0, min(now - self._last_candidate_at, 2.0))
+        alpha = 1.0 if not self._ema else (1 - math.exp(-dt / 0.45) if dt else 0.5)
+        for name in set(self._ema) | set(probs):
+            self._ema[name] = self._ema.get(name, 0.0) + alpha * (probs.get(name, 0.0) - self._ema.get(name, 0.0))
+        self._last_candidate_at = now
 
-        if expression not in self.expressions or confidence < self.min_confidence:
-            return self._observe_gap(now)
-
-        mood = canonical(expression)
-        self._gap_since = None
-
-        if mood == self._episode:
-            # Already asked about this mood episode. No double text,
-            # however long it continues.
-            self._candidate = None
-            self._candidate_since = None
+        triggerable = {canonical(e) for e in self.expressions}
+        mood, ema_prob = None, 0.0
+        for name in triggerable:
+            if self._ema.get(name, 0.0) > ema_prob:
+                mood, ema_prob = name, self._ema[name]
+        # Raw read must also be a trigger mood or near it: prevents a
+        # stale EMA firing after the face already changed.
+        if mood is None or ema_prob < self.min_confidence or canonical(expression) not in triggerable:
+            # Brief dip decays the score instead of erasing evidence;
+            # sustained gap still resets the episode via _observe_gap.
+            self._score *= 0.5
+            if expression in ("neutral", "no_face", "") or confidence < self.min_confidence * 0.7:
+                return self._observe_gap(now)
             return False
 
+        self._gap_since = None
+        if mood == self._episode:
+            self._candidate = None
+            self._candidate_since = None
+            self._score = 0.0
+            return False
         if self._candidate != mood:
             self._candidate = mood
             self._candidate_since = now
+            self._score = 0.0
             return False
-
-        if now - self._candidate_since < self.hold_seconds:
+        self._score += ema_prob * dt
+        sustained = now - self._candidate_since
+        if sustained < self.min_seconds or self._score < self.score_threshold:
             return False
-
         return self._fire(mood, now)
+
+    def state(self):
+        """Candidate/score/EMA snapshot for UI + agent context."""
+        return {"candidate": self._candidate,
+                "score": round(self._score, 3),
+                "score_threshold": self.score_threshold,
+                "ema": {k: round(v, 3) for k, v in sorted(
+                    self._ema.items(), key=lambda kv: -kv[1]) if v >= 0.01},
+                "episode": self._episode}
 
     def observe_no_face(self, now=None):
         """Record a frame with no face: counts toward episode reset."""
@@ -194,3 +246,4 @@ class TriggerTracker:
         self._last_trigger_at = None
         self._candidate = None
         self._candidate_since = None
+        self._score = 0.0

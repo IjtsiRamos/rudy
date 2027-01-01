@@ -88,8 +88,12 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(result["response"], "Hey")
         record.assert_called_once()
         self.assertEqual(record.call_args[0][1:], (7, "sad", 0.9, True))
-        run.assert_called_once_with(
-            connect.return_value.__enter__.return_value, 7, expression="sad")
+        run.assert_called_once()
+        args, kwargs = run.call_args
+        self.assertEqual(args[1], 7)
+        self.assertEqual(kwargs["expression"], "sad")
+        self.assertEqual(kwargs["moment"]["expression"], "sad")
+        self.assertIn("sad", kwargs["moment"]["probabilities"])
 
     def test_no_face_records_nothing_and_never_triggers(self):
         with patch("app.main.detector.detect_detailed",

@@ -15,14 +15,43 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app import agent, db, detector, memory_files, model_download
+from app.timeline import ExpressionTimeline
 from app.trigger import TriggerTracker, threshold as trigger_threshold
 
 logger = logging.getLogger(__name__)
 
 # Per-user hold/cooldown state for continuous webcam analysis.
 _trackers = {}
+_timelines = {}
+_checkin_status = {}
 import threading
+from concurrent.futures import ThreadPoolExecutor
 _trackers_lock = threading.Lock()
+_checkin_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rudy-checkin")
+
+
+def timeline_for(user_id):
+    with _trackers_lock:
+        if user_id not in _timelines:
+            _timelines[user_id] = ExpressionTimeline()
+        return _timelines[user_id]
+
+
+def _run_checkin(user_id, expression, moment):
+    """Agent check-in in background: camera frames keep arriving and
+    appending to the timeline while Rudy thinks; his timeline tool
+    therefore sees the expression evolving past the frozen moment."""
+    try:
+        with db.connect() as conn:
+            agent.run_agent(conn, user_id, expression=expression,
+                            timeline=timeline_for(user_id), moment=moment)
+        _checkin_status[user_id] = {"state": "done", "expression": expression}
+    except Exception:
+        logger.exception("Check-in agent failed; episode released")
+        _checkin_status[user_id] = {"state": "failed", "expression": expression,
+                                    "notice": "Rudy noticed, but couldn't check in just now."}
+        with _trackers_lock:
+            tracker_for(user_id).release_cooldown()
 
 
 def tracker_for(user_id):
@@ -223,7 +252,7 @@ def chat(body: ChatInput, user_id=Depends(authenticate)):
     actions = []
     try:
         with db.connect() as conn:
-            reply = agent.run_agent(conn, user_id, prompt=prompt, frame=frame, actions=actions)
+            reply = agent.run_agent(conn, user_id, prompt=prompt, frame=frame, actions=actions, timeline=timeline_for(user_id))
     except Exception as exc:
         status = getattr(exc, "status_code", None)
         logger.error(
@@ -235,56 +264,82 @@ def chat(body: ChatInput, user_id=Depends(authenticate)):
 
 
 def process_image(data, user_id, manual=False):
-    """Analyze one frame. Numbers only are stored; the image is discarded.
+    """Analyze one frame. Numbers only stored; image discarded.
 
-    Continuous mode (default): the per-user TriggerTracker requires the
-    expression to hold ~5s and enforces a cooldown before Rudy checks in.
-    Manual mode (?manual=true): the snapshot button; immediate check-in if
-    the expression is a trigger above threshold and cooldown allows.
+    Every read appends its full 7-class probability vector to the
+    rolling timeline. Continuous trigger is probability-mass scoring
+    (~1.2s strong, ~2s borderline), one check-in per mood episode.
+    A triggered check-in freezes a moment snapshot (numbers only) and
+    runs the agent in the background, so the camera keeps receiving
+    frames while Rudy decides respond vs stay_quiet; the reply lands
+    in chat and the UI polls for it. Manual snapshot stays synchronous.
     """
     try:
         result = detector.detect_detailed(data)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except RuntimeError as exc:
-        # e.g. model weights missing: chat still works, expression is clear.
         raise HTTPException(503, str(exc)) from exc
+    timeline = timeline_for(user_id)
+    tracker = tracker_for(user_id)
     if not result.face_found:
-        # No face, no guess: never classify the whole frame, never record
-        # a mood event or trigger a check-in from background/clothing.
-        # Sustained no-face still counts toward resetting the handled
-        # mood episode, so a later same mood can be a fresh episode.
-        tracker = tracker_for(user_id)
+        timeline.add(None, face_found=False)
         with _trackers_lock:
             tracker.observe_no_face()
-        return {**result.as_dict(), "triggered": False, "response": ""}
+        return {**result.as_dict(), "triggered": False, "response": "",
+                "timeline": timeline.metrics()}
+    probabilities = result.probabilities or {
+        item["expression"]: item["confidence"] for item in result.top3}
+    if not probabilities:
+        probabilities = {result.expression: result.confidence}
+    timeline.add(probabilities, face_found=True)
     expression, confidence = result.expression, result.confidence
-    tracker = tracker_for(user_id)
     with _trackers_lock:
         triggered = (tracker.manual(expression, confidence) if manual
-                     else tracker.observe(expression, confidence))
+                     else tracker.observe(expression, confidence,
+                                          probabilities=probabilities))
+        tracker_state = tracker.state()
     reply = ""
     notice = ""
+    moment = None
+    pending = False
     if triggered:
-        try:
-            with db.connect() as conn:
-                reply = agent.run_agent(conn, user_id, expression=expression)
-        except Exception:
-            # A failed check-in (e.g. no OpenAI key) must not 503 the
-            # expression read, consume the cooldown, or record a
-            # check-in that never happened.
-            logger.exception("Check-in agent failed; expression read kept")
-            triggered = False
-            notice = "Rudy noticed, but couldn't check in just now."
-            with _trackers_lock:
-                tracker.release_cooldown()
+        moment = timeline.snapshot()  # pause the moment (data, not photo)
+        if manual:
+            try:
+                with db.connect() as conn:
+                    reply = agent.run_agent(conn, user_id, expression=expression,
+                                            timeline=timeline, moment=moment)
+            except Exception:
+                logger.exception("Check-in agent failed; expression read kept")
+                triggered = False
+                moment = None
+                notice = "Rudy noticed, but couldn't check in just now."
+                with _trackers_lock:
+                    tracker.release_cooldown()
+        else:
+            _checkin_status[user_id] = {"state": "thinking", "expression": expression}
+            _checkin_executor.submit(_run_checkin, user_id, expression, moment)
+            pending = True
     try:
         with db.connect() as conn:
             db.record_mood_event(conn, user_id, expression, confidence, triggered)
     except Exception as exc:
         raise HTTPException(503, "Could not record expression") from exc
+    status = _checkin_status.get(user_id, {})
+    if not notice and status.get("state") == "failed":
+        notice = status.pop("notice", "")
     return {**result.as_dict(), "triggered": triggered, "response": reply,
-            "notice": notice}
+            "notice": notice, "moment": moment, "checkin_pending": pending,
+            "timeline": timeline.metrics(), "tracker": tracker_state}
+
+
+@app.get("/api/timeline")
+def timeline_csv(user_id=Depends(authenticate)):
+    """Rolling multiclass timeline as CSV (numbers only)."""
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(timeline_for(user_id).csv_table(max_rows=300),
+                             media_type="text/csv")
 
 
 @app.get("/api/mood")

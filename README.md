@@ -18,16 +18,27 @@ Docker) is the base (vision has since moved to the ONNX ensemble below); everyth
   beginning. The single cloud call is the OpenAI API when Rudy responds.
 - **Vision pipeline.** Face-first ONNX ensemble (below): YuNet finds and
   landmark-aligns the face, then two classifiers trained on real color
-  faces (AffectNet + RAF-DB) vote. The browser captures a 640px-wide
-  frame about once a second and posts it to the local backend; the whole
-  frame is never classified, and no face means no guess. CPU-only is the
-  design target (~0.7s/frame measured; the 1s cadence skips if busy).
+  faces (AffectNet + RAF-DB) vote, returning the full 7-class
+  probability vector. The browser captures a 512px-wide frame every
+  ~400ms (busy-guarded, so cadence adapts to inference speed) and the
+  overlay/pet follow an EMA of that vector immediately — no label
+  hysteresis lag. The whole frame is never classified, and no face
+  means no guess. Every read appends to a rolling 120s multiclass
+  timeline (in memory, numbers only; `GET /api/timeline` exports CSV).
 - **Triggers.** Several basic expressions can trigger a check-in
   (default: anger, sad, fear, disgust, surprise, happy — plus label
-  variants), configurable via `TRIGGER_EXPRESSIONS`. An expression must
-  hold at or above `EXPRESSION_THRESHOLD` (default 0.5, ensemble-averaged probabilities) for
-  `TRIGGER_HOLD_SECONDS` (default 5) so one flickery frame never
-  interrupts. One check-in per mood episode, no double text: once Rudy
+  variants), configurable via `TRIGGER_EXPRESSIONS`. Triggering is
+  probability-mass scoring over an EMA of the full vector: EMA at/above
+  `EXPRESSION_THRESHOLD` (default 0.5) accumulating `TRIGGER_SCORE`
+  (default 0.85 probability-seconds) over at least
+  `TRIGGER_MIN_SECONDS` (default 1.2) — a strong expression asks in
+  ~1.2s, a borderline one in ~2s, one flickery frame never does.
+  A trigger is a candidate, not a command: it freezes a moment
+  snapshot (probabilities + timeline metrics, no photo stored), the
+  camera keeps recording while the agent thinks in the background,
+  and Rudy consults `get_expression_timeline` (durations, streak,
+  transitions, volatility, CSV) plus conversation context to decide
+  respond vs `stay_quiet`. One check-in per mood episode, no double text: once Rudy
   has asked about a mood (or decided to stay quiet), that same mood
   continuing never triggers again, however long it lasts. He asks
   again only when the expression changes to a different sustained
@@ -183,7 +194,8 @@ See `.env.example`. Key variables: `OPENAI_API_KEY`, `OPENAI_MODEL`,
 `DATABASE_URL` (SQLite default; `postgresql://...` also supported),
 `MODELS_DIR`, `AUTO_DOWNLOAD_MODEL`, `FACE_SCORE_THRESHOLD`,
 `FACE_CROP_MARGIN`, `ENET_WEIGHT`, `TRIGGER_EXPRESSIONS`, `EXPRESSION_THRESHOLD`,
-`TRIGGER_HOLD_SECONDS`, `TRIGGER_EPISODE_RESET_SECONDS`, `MEMORY_DIR`,
+`TRIGGER_MIN_SECONDS`, `TRIGGER_SCORE`, `TRIGGER_EPISODE_RESET_SECONDS`,
+`TIMELINE_WINDOW_SECONDS`, `DETECTOR_TTA`, `ENET_INPUT_SIZE`, `MEMORY_DIR`,
 `COOKIE_SECURE`, `SEED_USERNAME`, `SEED_PASSWORD`, `SEED_USER`.
 
 ## Optional: Docker Compose + Postgres

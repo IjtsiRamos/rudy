@@ -91,6 +91,19 @@ RUDY_PERSONA = (
     "teach you a recurring way they like things done (a procedure or "
     "preference for how to help, not a one-off fact). When a skill in your "
     "index applies, read_skill before following it.\n\n"
+    "A trigger is a candidate, not a command: before deciding to "
+    "respond or stay_quiet on a check-in, call get_expression_timeline "
+    "and weigh the full multiclass timeline — how long this expression "
+    "has really been happening, what it changed from, how steady or "
+    "flickery it is, competing probabilities — together with the "
+    "conversation context (mid-conversation? your last check-in still "
+    "unanswered? they just told you something delicate?). Brief, "
+    "flickery, or badly timed means stay_quiet is often the kind, "
+    "correct choice; sustained and clear means ask your one learning "
+    "question. The camera keeps watching while you think, so the "
+    "timeline you fetch may already show the expression evolving past "
+    "the frozen moment that triggered you — you may gently reference "
+    "that ('you were happy a moment ago, now you look thoughtful').\n\n"
     "Mood guidance is a tool for you, not for the user: whenever an "
     "expression trigger starts a check-in, or how they seem to feel is "
     "relevant to your reply, call get_mood_guidance with the detected "
@@ -101,7 +114,7 @@ RUDY_PERSONA = (
 )
 
 
-def build_tools(conn, user_id, frame=None, actions=None, check_in=False):
+def build_tools(conn, user_id, frame=None, actions=None, check_in=False, timeline=None, moment=None):
     """Tools for one turn. The camera frame stays in this closure only: it is
     never put in graph state, so it is never checkpointed to the database."""
     actions = [] if actions is None else actions
@@ -181,13 +194,34 @@ def build_tools(conn, user_id, frame=None, actions=None, check_in=False):
         return memory_files.mood_guidance(user_id, expression)
 
     @tool
+    def get_expression_timeline() -> str:
+        """Full multiclass expression timeline: per-mood durations,
+        current streak, transitions, volatility, dominant windows,
+        plus a CSV table (seconds_ago + 7 class probabilities).
+        Call this on every check-in before deciding respond vs
+        stay_quiet, and in chat when how they have been looking
+        over time matters. Camera keeps recording while you think,
+        so this may be newer than the frozen trigger moment."""
+        parts = []
+        if moment:
+            parts.append(
+                "Frozen trigger moment "
+                f"({moment.get('captured_at')}): {moment.get('expression')} "
+                f"probabilities {moment.get('probabilities')}.")
+        if timeline is not None:
+            parts.append(timeline.summary_text())
+            parts.append("CSV (newest last):\n" + timeline.csv_table())
+        return "\n".join(parts) or "No expression timeline yet."
+
+    @tool
     def stay_quiet() -> str:
         """Skip this check-in without saying anything, because now is a bad time."""
         return "Staying quiet."
 
-    tools = ([get_mood_guidance, remember, stay_quiet] if check_in else
-             [check_expression, get_mood_guidance, remember, recall, forget,
-              learn_skill, read_skill])
+    tools = ([get_expression_timeline, get_mood_guidance, remember,
+              stay_quiet] if check_in else
+             [check_expression, get_expression_timeline, get_mood_guidance,
+              remember, recall, forget, learn_skill, read_skill])
     return {item.name: item for item in tools}
 
 
@@ -202,10 +236,14 @@ def respond(state: AgentState, tools=None):
     else:
         username = state.get("username") or "your human"
         messages.append(HumanMessage(content=(
-            f"The expression classifier has been predicting '{state['expression']}' "
-            f"on {username}'s face for several seconds. This is a new "
-            "mood episode — you have not asked about this mood yet. "
-            "First call get_mood_guidance for that expression and "
+            f"The expression classifier is predicting '{state['expression']}' "
+            f"on {username}'s face and it just crossed the trigger "
+            "score. This is a new mood episode — you have not asked "
+            "about this mood yet — but the trigger is only a "
+            "candidate: first call get_expression_timeline and "
+            "get_mood_guidance, weigh duration/transitions/volatility "
+            "and the conversation context, and decide respond vs "
+            "stay_quiet yourself. If you respond, "
             "follow it, then ask ONE curious learning-robot question "
             f"using their username, like 'Why is {username} "
             f"{state['expression']}? What is {username} doing?' — "
@@ -262,7 +300,7 @@ def _minutes_since(value):
     return max(0, int((datetime.now(timezone.utc) - value).total_seconds() // 60))
 
 
-def run_agent(conn, user_id, expression="", prompt="", frame=None, actions=None):
+def run_agent(conn, user_id, expression="", prompt="", frame=None, actions=None, timeline=None, moment=None):
     # One-time move of legacy DB memories/skills into Rudy's own files.
     memory_files.migrate_db_context(conn, user_id)
     history = conn.execute(
@@ -287,12 +325,33 @@ def run_agent(conn, user_id, expression="", prompt="", frame=None, actions=None)
     mood = db.recent_mood_summary(conn, user_id)
     if mood:
         context_parts.append("Mood track: " + mood)
+    if timeline is not None:
+        context_parts.append(timeline.summary_text())
+    if moment:
+        context_parts.append(
+            "Frozen trigger moment (camera kept recording after it): "
+            f"{moment.get('expression')} at {moment.get('captured_at')}, "
+            f"probabilities {moment.get('probabilities')}, streak "
+            f"{moment.get('metrics', {}).get('current_streak_seconds')}s.")
+    # Conversation context for the respond/stay-quiet decision.
+    if history:
+        last = history[0]
+        unanswered = last["role"] == "assistant" and not prompt
+        context_parts.append(
+            "Conversation context: last message was from "
+            f"{'you (Rudy)' if last['role']=='assistant' else username} "
+            f"{_minutes_since(last['created_at'])} min ago"
+            + ("; your last message/check-in is still unanswered — "
+               "lean stay_quiet unless this mood is strong, sustained "
+               "and clearly new." if unanswered else "."))
+    else:
+        context_parts.append("Conversation context: no chat yet today.")
     agent_context = memory_files.context_block(user_id)
     if agent_context:
         context_parts.append(agent_context)
     context = chr(10).join(context_parts)
 
-    tools = build_tools(conn, user_id, frame, actions, check_in=not prompt)
+    tools = build_tools(conn, user_id, frame, actions, check_in=not prompt, timeline=timeline, moment=moment)
     graph = build_graph(db.checkpointer(conn), tools)
     result = graph.invoke(
         {"expression": expression, "prompt": prompt, "context": context,
