@@ -9,7 +9,8 @@ from app.trigger import TriggerTracker
 
 def tracker(**kwargs):
     defaults = dict(
-        expressions={"anger", "sad", "fear", "disgust", "surprise", "happy"},
+        expressions={"anger", "angry", "sad", "sadness", "fear", "disgust",
+                     "surprise", "happy", "happiness"},
         min_confidence=0.6, hold_seconds=5, cooldown_seconds=300,
     )
     defaults.update(kwargs)
@@ -50,25 +51,61 @@ class TriggerTests(unittest.TestCase):
         self.assertFalse(t.observe("sad", 0.9, now=8))
         self.assertTrue(t.observe("sad", 0.9, now=9))
 
-    def test_cooldown_blocks_repeat_check_ins(self):
+    def test_same_mood_never_double_texts(self):
         t = tracker()
         t.observe("anger", 0.9, now=0)
         self.assertTrue(t.observe("anger", 0.9, now=5))
-        # Still angry a minute later: fresh hold, but cooldown blocks.
-        t.observe("anger", 0.9, now=60)
-        self.assertFalse(t.observe("anger", 0.9, now=65))
-        # After cooldown + fresh hold it may trigger again.
-        t.observe("neutral", 0.9, now=200)
-        t.observe("anger", 0.9, now=310)
-        self.assertTrue(t.observe("anger", 0.9, now=315))
+        # Still angry a minute later, and long after the old cooldown:
+        # same episode, no second check-in ever.
+        for now in range(10, 1006, 5):  # continuous frames, still angry
+            self.assertFalse(t.observe("anger", 0.9, now=now), now)
+        # Alias is the same mood, not a change.
+        self.assertFalse(t.observe("angry", 0.9, now=1010))
+        self.assertFalse(t.observe("angry", 0.9, now=1015))
 
-    def test_manual_snapshot_immediate_but_cooldown_applies(self):
+    def test_mood_change_asks_again(self):
+        t = tracker()
+        t.observe("happy", 0.9, now=0)
+        self.assertTrue(t.observe("happy", 0.9, now=5))
+        # Changed to a different sustained mood: asks about that one,
+        # without waiting out any cooldown.
+        t.observe("sad", 0.9, now=10)
+        self.assertFalse(t.observe("sad", 0.9, now=14))
+        self.assertTrue(t.observe("sad", 0.9, now=15))
+        # And back to happy is another change.
+        t.observe("happy", 0.9, now=20)
+        self.assertTrue(t.observe("happy", 0.9, now=25))
+
+    def test_sustained_neutral_resets_episode(self):
+        t = tracker(episode_reset_seconds=30)
+        t.observe("happy", 0.9, now=0)
+        self.assertTrue(t.observe("happy", 0.9, now=5))
+        # Brief neutral does not reset.
+        t.observe("neutral", 0.9, now=10)
+        self.assertFalse(t.observe("happy", 0.9, now=12))
+        self.assertFalse(t.observe("happy", 0.9, now=17))
+        # Sustained neutral (30s) clears the episode.
+        for now in range(20, 51):
+            self.assertFalse(t.observe("neutral", 0.9, now=now))
+        t.observe("happy", 0.9, now=55)
+        self.assertTrue(t.observe("happy", 0.9, now=60))
+
+    def test_no_face_gap_resets_episode(self):
+        t = tracker(episode_reset_seconds=30)
+        t.observe("sad", 0.9, now=0)
+        self.assertTrue(t.observe("sad", 0.9, now=5))
+        for now in range(10, 41):
+            self.assertFalse(t.observe_no_face(now=now))
+        t.observe("sad", 0.9, now=45)
+        self.assertTrue(t.observe("sad", 0.9, now=50))
+
+    def test_manual_snapshot_immediate_but_no_double_text(self):
         t = tracker()
         self.assertTrue(t.manual("sad", 0.9, now=0))
         self.assertFalse(t.manual("sad", 0.9, now=10))
-        self.assertFalse(t.manual("neutral", 0.9, now=400))
-        self.assertFalse(t.manual("sad", 0.5, now=400))
-        self.assertTrue(t.manual("sad", 0.9, now=400))
+        self.assertFalse(t.manual("neutral", 0.9, now=20))
+        self.assertFalse(t.manual("sadness", 0.9, now=25))  # same mood
+        self.assertTrue(t.manual("happy", 0.9, now=30))     # changed mood
 
 
 class SqliteDbTests(unittest.TestCase):

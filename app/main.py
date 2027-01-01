@@ -252,6 +252,11 @@ def process_image(data, user_id, manual=False):
     if not result.face_found:
         # No face, no guess: never classify the whole frame, never record
         # a mood event or trigger a check-in from background/clothing.
+        # Sustained no-face still counts toward resetting the handled
+        # mood episode, so a later same mood can be a fresh episode.
+        tracker = tracker_for(user_id)
+        with _trackers_lock:
+            tracker.observe_no_face()
         return {**result.as_dict(), "triggered": False, "response": ""}
     expression, confidence = result.expression, result.confidence
     tracker = tracker_for(user_id)

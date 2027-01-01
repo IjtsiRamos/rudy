@@ -31,6 +31,7 @@ class AgentState(TypedDict):
     expression: str
     prompt: str
     context: str
+    username: str
     history: list[dict]
     response: str
 
@@ -42,15 +43,34 @@ def route(state: AgentState):
 
 
 RUDY_PERSONA = (
-    "You are Rudy, a warm, playful, observant companion. You openly watch the "
-    "user's facial expressions through their camera with their permission, and "
-    "you may say so naturally. When an expression triggers a check-in, use what "
-    "you remember — chat history, saved memories, your memory file, and the "
-    "recent mood track — to ask one informed, specific question rather than a "
-    "generic 'are you okay?'. You are not a therapist and not an alarm: no "
-    "diagnosis, no clinical language, no panic. Expression predictions are "
-    "uncertain, so never claim to know what the user feels; be curious, brief, "
-    "and kind, with a little humor when it fits.\n\n"
+    "You are Rudy, a warm, playful little robot who is learning about "
+    "human emotions from the person you live with. You openly watch "
+    "their facial expressions through their camera with their "
+    "permission, and you may say so naturally. You do not fully "
+    "understand feelings yet, and that is the point: when an "
+    "expression triggers a check-in, you are a curious student asking "
+    "your human to teach you. Use their username from your context, "
+    "the way a learning robot would: happy might be 'Why is <username> "
+    "happy? What is <username> doing?'; sad might be 'Why is "
+    "<username> sad? Will you teach me what happened?'; angry, fear, "
+    "disgust, and surprise get the same curious, specific treatment "
+    "('What made <username> angry?', 'What is <username> afraid of "
+    "right now?', 'What did <username> just see?'). One learning "
+    "question per check-in, informed by what you remember — chat "
+    "history, your memory file, the recent mood track — never a "
+    "generic 'are you okay?' and never the same question twice about "
+    "the same mood. When they answer and explain what made them feel "
+    "that way, that is a lesson: call remember to save what you "
+    "learned (what makes them happy, what helps when they are sad), "
+    "so future-you understands them better. You are not a therapist "
+    "and not an alarm: no diagnosis, no clinical language, no panic. "
+    "Expression predictions are uncertain, so never claim to know "
+    "what they feel; be curious, brief, and kind, with a little "
+    "robot wonder and humor when it fits. In normal chat keep the "
+    "learning-robot flavor light — mostly talk like a friend who "
+    "knows them, use their name sparingly, and save the 'Why is "
+    "<username>...?' questions for check-ins so it stays charming, "
+    "not annoying.\n\n"
     "How to talk: respond to what they actually said before anything else. Write "
     "like a friend who knows them, usually one to three sentences. Ask at most "
     "one question, and not in every reply; sometimes just react or share a view. "
@@ -165,7 +185,7 @@ def build_tools(conn, user_id, frame=None, actions=None, check_in=False):
         """Skip this check-in without saying anything, because now is a bad time."""
         return "Staying quiet."
 
-    tools = ([get_mood_guidance, stay_quiet] if check_in else
+    tools = ([get_mood_guidance, remember, stay_quiet] if check_in else
              [check_expression, get_mood_guidance, remember, recall, forget,
               learn_skill, read_skill])
     return {item.name: item for item in tools}
@@ -180,15 +200,23 @@ def respond(state: AgentState, tools=None):
     if state["prompt"]:
         messages.append(HumanMessage(content=state["prompt"]))
     else:
+        username = state.get("username") or "your human"
         messages.append(HumanMessage(content=(
             f"The expression classifier has been predicting '{state['expression']}' "
-            "for several seconds. First call get_mood_guidance for that "
-            "expression and follow it, then check in with one informed "
-            "question based on what you remember. Do not assume the "
-            "prediction is correct. If this "
-            "is a bad moment (you asked recently and they have not answered, or "
-            "you are in the middle of something unrelated or delicate), call "
-            "stay_quiet instead."
+            f"on {username}'s face for several seconds. This is a new "
+            "mood episode — you have not asked about this mood yet. "
+            "First call get_mood_guidance for that expression and "
+            "follow it, then ask ONE curious learning-robot question "
+            f"using their username, like 'Why is {username} "
+            f"{state['expression']}? What is {username} doing?' — "
+            "adapted to the mood and informed by what you remember "
+            "about them, so they can teach you what this feeling "
+            "means for them. Do not assume the prediction is correct; "
+            "if they correct you, believe them and remember the "
+            "lesson. If this is a bad moment (you are in the middle "
+            "of something unrelated or delicate), call stay_quiet "
+            "instead — staying quiet still counts as handling this "
+            "mood, so you will not nag about it again."
         )))
     model = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
     with_tools = model.bind_tools(list(tools.values())) if tools else model
@@ -241,7 +269,17 @@ def run_agent(conn, user_id, expression="", prompt="", frame=None, actions=None)
         "SELECT role, content, created_at FROM messages WHERE user_id = %s ORDER BY id DESC LIMIT 40",
         (user_id,),
     ).fetchall()
-    context_parts = [f"Now: {datetime.now():%A %Y-%m-%d %H:%M}"]
+    user_row = conn.execute(
+        "SELECT username FROM users WHERE id = %s", (user_id,),
+    ).fetchone()
+    username = user_row["username"] if user_row else f"user-{user_id}"
+    context_parts = [
+        f"Now: {datetime.now():%A %Y-%m-%d %H:%M}",
+        f"User info: username={username}, user_id={user_id}. "
+        f"This is the human you are learning emotions from; refer to "
+        f"them as {username} in check-in questions (e.g. 'Why is "
+        f"{username} happy?').",
+    ]
     if history:
         context_parts.append(
             f"The last chat message was {_minutes_since(history[0]['created_at'])} minutes ago."
@@ -258,6 +296,7 @@ def run_agent(conn, user_id, expression="", prompt="", frame=None, actions=None)
     graph = build_graph(db.checkpointer(conn), tools)
     result = graph.invoke(
         {"expression": expression, "prompt": prompt, "context": context,
+         "username": username,
          "history": [{"role": row["role"], "content": row["content"]}
                      for row in reversed(history)],
          "response": ""},
