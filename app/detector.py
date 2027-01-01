@@ -10,14 +10,22 @@ from PIL import Image, UnidentifiedImageError
 def model():
     path = Path(os.environ.get("YOLO_MODEL_PATH", "models/expression.pt"))
     if not path.is_file():
-        # Graceful degradation: chat keeps working; expression analysis
-        # reports clearly instead of faking a prediction. See README
-        # "Expression model weights" for how to obtain/train weights.
-        raise RuntimeError(
-            f"Expression model weights not found at {path}. "
-            "Set YOLO_MODEL_PATH to a YOLO classification model trained on "
-            "facial expressions (see README). Chat still works without it."
-        )
+        from app.model_download import auto_download_enabled, ensure_model
+
+        if auto_download_enabled():
+            # First run: fetch the pinned default weights (URL + SHA256
+            # verified) so local setup needs no manual model hunting.
+            # Opt out with AUTO_DOWNLOAD_MODEL=false.
+            path = ensure_model(path)
+        else:
+            # Graceful degradation: chat keeps working; expression analysis
+            # reports clearly instead of faking a prediction.
+            raise RuntimeError(
+                f"Expression model weights not found at {path} and "
+                "AUTO_DOWNLOAD_MODEL is off. Run scripts/download_model.py "
+                "or set YOLO_MODEL_PATH (see README). "
+                "Chat still works without it."
+            )
     try:
         from ultralytics import YOLO
     except ImportError as exc:
