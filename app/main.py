@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -14,6 +15,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app import agent, db, detector
 from app.trigger import TriggerTracker
+
+logger = logging.getLogger(__name__)
 
 # Per-user hold/cooldown state for continuous webcam analysis.
 _trackers = {}
@@ -154,6 +157,11 @@ def chat(body: TextInput, user_id=Depends(authenticate)):
         with db.connect() as conn:
             reply = agent.run_agent(conn, user_id, prompt=prompt)
     except Exception as exc:
+        status = getattr(exc, "status_code", None)
+        logger.error(
+            "Chat failed: error_type=%s upstream_status=%s",
+            type(exc).__name__, status if type(status) is int else "unavailable",
+        )
         raise HTTPException(503, "Chat service unavailable") from exc
     return {"response": reply}
 

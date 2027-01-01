@@ -60,6 +60,20 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(response.json()["response"], "Hi")
         process.assert_called_once_with(b"image", 7, False)
 
+    def test_chat_error_logs_type_and_status_without_sensitive_details(self):
+        class UpstreamError(RuntimeError):
+            status_code = 401
+
+        error = UpstreamError("private diagnostic detail")
+        with patch("app.main.db.connect"), \
+                patch("app.main.agent.run_agent", side_effect=error), \
+                self.assertLogs("app.main", level="ERROR") as logs:
+            response = self.client.post("/api/chat", json={"content": "private chat text"})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"detail": "Chat service unavailable"})
+        self.assertIn("error_type=UpstreamError upstream_status=401", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
+
     def test_low_confidence_does_not_trigger(self):
         main._trackers.clear()
         with patch("app.main.detector.detect", return_value=("anger", 0.5)),                 patch("app.main.db.connect") as connect,                 patch("app.main.db.record_mood_event") as record,                 patch("app.main.agent.run_agent", return_value="") as run:
