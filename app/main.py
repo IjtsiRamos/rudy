@@ -16,6 +16,9 @@ from app import agent, db, detector
 
 @asynccontextmanager
 async def lifespan(app):
+    threshold = float(os.getenv("EXPRESSION_THRESHOLD", "0.6"))
+    if not 0 <= threshold <= 1:
+        raise ValueError("EXPRESSION_THRESHOLD must be between 0 and 1")
     db.initialize()
     yield
 
@@ -148,7 +151,8 @@ def process_image(data, user_id):
     try:
         expression, confidence = detector.detect(data)
         with db.connect() as conn:
-            reply = agent.run_agent(conn, user_id, expression=expression if confidence >= 0.6 else "")
+            threshold = float(os.getenv("EXPRESSION_THRESHOLD", "0.6"))
+            reply = agent.run_agent(conn, user_id, expression=expression if confidence >= threshold else "")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:

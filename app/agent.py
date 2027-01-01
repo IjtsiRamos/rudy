@@ -16,7 +16,12 @@ class AgentState(TypedDict):
 
 
 def route(state: AgentState):
-    if state["prompt"] or state["expression"].lower() in {"anger", "angry"}:
+    triggers = {
+        label.strip().lower()
+        for label in os.getenv("TRIGGER_EXPRESSIONS", "anger,angry").split(",")
+        if label.strip()
+    }
+    if state["prompt"] or state["expression"].lower() in triggers:
         return "respond"
     return END
 
@@ -35,7 +40,8 @@ def respond(state: AgentState):
         messages.append(HumanMessage(content=state["prompt"]))
     else:
         messages.append(HumanMessage(content=(
-            "The expression classifier predicted anger. Offer a gentle, non-assumptive check-in."
+            f"The expression classifier predicted {state['expression']}. "
+            "Offer a gentle, non-assumptive check-in."
         )))
     result = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4o-mini")).invoke(messages)
     return {"response": result.text}

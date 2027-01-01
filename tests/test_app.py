@@ -1,0 +1,78 @@
+import unittest
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import InMemorySaver
+from PIL import Image
+
+from app import agent, detector, main
+
+
+class AgentTests(unittest.TestCase):
+    def test_graph_only_calls_llm_for_anger_or_chat(self):
+        state = {"expression": "happy", "prompt": "", "context": "", "history": [], "response": ""}
+        with patch("app.agent.ChatOpenAI") as llm:
+            llm.return_value.invoke.return_value = SimpleNamespace(text="Hello")
+            graph = agent.build_graph(InMemorySaver())
+            config = {"configurable": {"thread_id": "test"}}
+            self.assertEqual(graph.invoke(state, config)["response"], "")
+            llm.assert_not_called()
+            self.assertEqual(graph.invoke({**state, "expression": "anger"}, config)["response"], "Hello")
+            self.assertEqual(llm.return_value.invoke.call_count, 1)
+            self.assertEqual(graph.invoke(state, config)["response"], "")
+            self.assertEqual(llm.return_value.invoke.call_count, 1)
+            self.assertEqual(graph.invoke({**state, "prompt": "Hi"}, config)["response"], "Hello")
+            self.assertEqual(llm.return_value.invoke.call_count, 2)
+
+    def test_trigger_labels_are_configurable(self):
+        with patch.dict("os.environ", {"TRIGGER_EXPRESSIONS": "sad, surprise"}):
+            self.assertEqual(agent.route({"expression": "Sad", "prompt": ""}), "respond")
+            self.assertEqual(agent.route({"expression": "anger", "prompt": ""}), "__end__")
+
+
+class DetectorTests(unittest.TestCase):
+    def test_classification_and_bad_image(self):
+        image = BytesIO()
+        Image.new("RGB", (10, 10)).save(image, format="JPEG")
+        result = SimpleNamespace(probs=SimpleNamespace(top1=0, top1conf=0.9), names={0: "Angry"})
+        with patch("app.detector.model") as model:
+            model.return_value.predict.return_value = [result]
+            self.assertEqual(detector.detect(image.getvalue()), ("angry", 0.9))
+            with self.assertRaises(ValueError):
+                detector.detect(b"not an image")
+
+
+class EndpointTests(unittest.TestCase):
+    def setUp(self):
+        main.app.dependency_overrides[main.authenticate] = lambda: 7
+        self.client = TestClient(main.app)
+
+    def tearDown(self):
+        main.app.dependency_overrides.clear()
+        self.client.close()
+
+    def test_expression_route_accepts_image(self):
+        with patch("app.main.process_image", return_value={"expression": "anger", "confidence": 0.9, "response": "Hi"}) as process:
+            response = self.client.post("/api/expression", content=b"image", headers={"Content-Type": "image/jpeg"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["response"], "Hi")
+        process.assert_called_once_with(b"image", 7)
+
+    def test_low_confidence_does_not_trigger(self):
+        with patch("app.main.detector.detect", return_value=("anger", 0.5)), \
+                patch("app.main.db.connect") as connect, \
+                patch("app.main.agent.run_agent", return_value="") as run:
+            main.process_image(b"image", 7)
+        run.assert_called_once_with(connect.return_value.__enter__.return_value, 7, expression="")
+
+    def test_password_hash_uses_salt(self):
+        first = main.password_hash("long enough password")
+        second = main.password_hash("long enough password")
+        self.assertNotEqual(first, second)
+        self.assertEqual(first, main.password_hash("long enough password", first.split(":")[0]))
+
+
+if __name__ == "__main__":
+    unittest.main()
