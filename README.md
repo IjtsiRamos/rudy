@@ -92,7 +92,7 @@ Docker) is the base (vision has since moved to the ONNX ensemble below); everyth
 
 Requirements: Python 3.12+, Node 18+ (only to build the React page),
 and an OpenAI API key. Expression model weights download automatically
-on first use (below) — no manual model hunting.
+at startup (below) — no manual model hunting.
 
 ```bash
 cp .env.example .env        # set OPENAI_API_KEY; SQLite is the default DB
@@ -143,12 +143,16 @@ instead of incrementally patching FER2013:
 Classes: angry, disgust, fear, happy, neutral, sad, surprise. Models run
 as ONNX through OpenCV DNN on CPU — no torch/ultralytics anymore.
 
-**First run downloads them for you** (~36 MB total, pinned URLs + SHA256
+**Startup downloads them for you** (~36 MB total, pinned URLs + SHA256
 verified, saved git-ignored under `models/`; see
-`app/model_download.py`). Explicit fetch: `python scripts/download_model.py`.
-Opt out with `AUTO_DOWNLOAD_MODEL=false` (then place the three files in
-`MODELS_DIR` yourself). Without weights chat still works and expression
-analysis returns a clear 503; predictions are never faked.
+`app/model_download.py`). The download runs as an initial step when the
+app starts, with progress in the logs; it is idempotent, and a corrupt
+file is quarantined aside and re-downloaded. If you are offline the app
+still starts — chat works, expression analysis retries on first use and
+returns a clear 503 until weights exist; predictions are never faked.
+Explicit fetch: `python scripts/download_model.py`. Opt out with
+`AUTO_DOWNLOAD_MODEL=false` (then place the three files in `MODELS_DIR`
+yourself). Model status: `GET /api/health`.
 
 **Getting good reads:** face centered and reasonably large in frame,
 even frontal light (backlight kills expression detail), look at the
@@ -172,8 +176,9 @@ See `.env.example`. Key variables: `OPENAI_API_KEY`, `OPENAI_MODEL`,
 
 The original Compose setup remains for later: it runs the app with
 PostgreSQL (checkpoints via `PostgresSaver`). Set `OPENAI_API_KEY` and a
-strong, URL-safe `POSTGRES_PASSWORD` in `.env`, put weights in `models/`,
-then `docker compose up --build`. Note the React frontend is not built
+strong, URL-safe `POSTGRES_PASSWORD` in `.env`, then
+`docker compose up --build` (models auto-download into `./models`;
+Rudy's memory persists in `./memory`). Note the React frontend is not built
 into the image yet; the fallback page is served. This path is not the POC
 default and is less tested than the local SQLite path.
 

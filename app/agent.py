@@ -200,7 +200,15 @@ def respond(state: AgentState, tools=None):
         messages.append(result)
         for call in result.tool_calls:
             handler = tools.get(call["name"])
-            output = handler.invoke(call["args"]) if handler else "Unknown tool."
+            if not handler:
+                output = "Unknown tool."
+            else:
+                try:
+                    output = handler.invoke(call["args"])
+                except Exception:
+                    # Bad tool args / file hiccup: let Rudy recover in
+                    # words instead of failing the whole turn.
+                    output = "That tool failed; continue without it."
             messages.append(ToolMessage(content=output, tool_call_id=call["id"]))
         rounds += 1
         # The last round gets no tools, so it has to answer in words.

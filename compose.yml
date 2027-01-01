@@ -21,11 +21,14 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       MODELS_DIR: /models
+      MEMORY_DIR: /memory
+      AUTO_DOWNLOAD_MODEL: ${AUTO_DOWNLOAD_MODEL:-true}
       TRIGGER_EXPRESSIONS: ${TRIGGER_EXPRESSIONS:-anger,angry,sad,sadness,fear,disgust,surprise,happy,happiness}
-      EXPRESSION_THRESHOLD: ${EXPRESSION_THRESHOLD:-0.6}
+      EXPRESSION_THRESHOLD: ${EXPRESSION_THRESHOLD:-0.5}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
     volumes:
-      - ./models:/models:ro
+      - ./models:/models
+      - ./memory:/memory
     depends_on:
       db:
         condition: service_healthy

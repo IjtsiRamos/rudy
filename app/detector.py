@@ -19,8 +19,21 @@ whole frame is never classified. Models are ONNX via OpenCV DNN (CPU);
 weights auto-download pinned + SHA256-verified (app/model_download.py).
 """
 
+import logging
 import os
 import threading
+import time
+
+logger = logging.getLogger(__name__)
+
+
+def _env_float(name, default, low, high):
+    try:
+        value = float(os.environ.get(name, str(default)))
+    except ValueError:
+        logger.warning("Invalid %s; using default %s", name, default)
+        value = float(default)
+    return min(high, max(low, value))
 from dataclasses import dataclass, field
 from functools import lru_cache
 from io import BytesIO
@@ -54,7 +67,7 @@ class Detection:
 
 
 @lru_cache(maxsize=1)
-def _pipeline():
+def _load_pipeline():
     """Load YuNet + both classifiers once, downloading weights if allowed."""
     try:
         import cv2
@@ -78,7 +91,7 @@ def _pipeline():
                 "Chat still works without it.")
     face_detector = cv2.FaceDetectorYN_create(
         str(paths["yunet"]), "", (320, 320),
-        float(os.environ.get("FACE_SCORE_THRESHOLD", "0.6")), 0.3, 5000)
+        _env_float("FACE_SCORE_THRESHOLD", 0.6, 0.0, 1.0), 0.3, 5000)
     return {
         "cv2": cv2,
         "face": face_detector,
@@ -87,8 +100,27 @@ def _pipeline():
     }
 
 
+_pipeline_failure = {"at": 0.0, "error": None}
+PIPELINE_RETRY_SECONDS = 30
+
+
+def _pipeline():
+    """Load pipeline, but don't retry a failing download every frame."""
+    try:
+        return _load_pipeline()
+    except RuntimeError as exc:
+        now = time.monotonic()
+        if _pipeline_failure["error"] is not None and \
+                now - _pipeline_failure["at"] < PIPELINE_RETRY_SECONDS:
+            raise RuntimeError(str(_pipeline_failure["error"])) from exc
+        _pipeline_failure.update(at=now, error=exc)
+        raise
+
+
 def softmax(logits):
     logits = np.asarray(logits, dtype=np.float64).ravel()
+    if logits.size == 0 or not np.all(np.isfinite(logits)):
+        raise RuntimeError("Expression model returned invalid output")
     exp = np.exp(logits - logits.max())
     return exp / exp.sum()
 
@@ -96,10 +128,13 @@ def softmax(logits):
 def ensemble_probs(mobile_probs, enet_probs, enet_weight=None):
     """Average the two models' probabilities (labels already aligned)."""
     if enet_weight is None:
-        enet_weight = float(os.environ.get("ENET_WEIGHT", "0.5"))
+        enet_weight = _env_float("ENET_WEIGHT", 0.5, 0.0, 1.0)
     enet_weight = min(1.0, max(0.0, enet_weight))
-    probs = (1 - enet_weight) * np.asarray(mobile_probs, dtype=np.float64) \
-        + enet_weight * np.asarray(enet_probs, dtype=np.float64)
+    mobile_probs = np.asarray(mobile_probs, dtype=np.float64)
+    enet_probs = np.asarray(enet_probs, dtype=np.float64)
+    if mobile_probs.size != len(LABELS) or enet_probs.size != len(LABELS):
+        raise RuntimeError("Expression model returned unexpected class count")
+    probs = (1 - enet_weight) * mobile_probs + enet_weight * enet_probs
     return probs / probs.sum()
 
 
@@ -112,7 +147,7 @@ def top_k(probs, k=3):
 def square_crop_box(bbox, width, height, margin=None):
     """Square crop around a face bbox with margin, clamped to the frame."""
     if margin is None:
-        margin = float(os.environ.get("FACE_CROP_MARGIN", "0.25"))
+        margin = _env_float("FACE_CROP_MARGIN", 0.25, 0.0, 2.0)
     x, y, w, h = (float(v) for v in bbox[:4])
     side = max(w, h) * (1 + 2 * margin)
     cx, cy = x + w / 2, y + h / 2
@@ -159,6 +194,8 @@ def _analyze_bgr(image_bgr):
         if faces is None or len(faces) == 0:
             return Detection("no_face", 0.0, [], False, None)
         face = max(faces, key=lambda f: f[2] * f[3])
+        if face[2] <= 2 or face[3] <= 2:
+            return Detection("no_face", 0.0, [], False, None)
         bbox = [int(round(v)) for v in face[:4]]
         landmarks = face[4:14].reshape(5, 2).astype(np.float32)
         matrix, _inliers = cv2.estimateAffinePartial2D(
@@ -170,6 +207,8 @@ def _analyze_bgr(image_bgr):
             aligned = cv2.resize(image_bgr[y0:y1, x0:x1], (112, 112))
         x0, y0, x1, y1 = square_crop_box(bbox, width, height)
         crop = image_bgr[y0:y1, x0:x1]
+        if crop.size == 0:
+            return Detection("no_face", 0.0, [], False, None)
         probs = ensemble_probs(
             _mobile_probs(cv2, pipe["mobile"], aligned),
             _enet_probs(cv2, pipe["enet"], crop))

@@ -97,6 +97,7 @@ export default function App() {
   const timerRef = useRef(null);
   const busyRef = useRef(false);
   const cameraStartedRef = useRef(false);
+  const cameraStartingRef = useRef(false);
   const errorStreakRef = useRef(0);
   const smoothRef = useRef({ expression: null, confidence: 0, candidate: null, candidateCount: 0 });
   const messagesEndRef = useRef(null);
@@ -207,6 +208,7 @@ export default function App() {
       }
       setDisplay({ expression: s.expression, confidence: s.confidence, top3: result.top3 || [], faceFound: true });
 
+      if (result.notice) setCameraNotice(result.notice);
       if (result.triggered && result.response) {
         setCheckIns((prev) => new Set(prev).add(result.response));
         setLastCheckIn({ expression: result.expression, at: new Date() });
@@ -236,13 +238,15 @@ export default function App() {
   }, [loadMessages, loadMood, stopStream]);
 
   const startCamera = useCallback(async () => {
+    if (cameraStartingRef.current || streamRef.current) return;
+    cameraStartingRef.current = true;
+    try {
     if (!navigator.mediaDevices?.getUserMedia) {
       setCamera("unavailable");
       return;
     }
     setCamera("starting");
     setCameraNotice("");
-    try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 960 } },
         audio: false,
@@ -265,6 +269,8 @@ export default function App() {
         setCamera("denied");
         setCameraNotice(error.message);
       }
+    } finally {
+      cameraStartingRef.current = false;
     }
   }, [analyzeFrame]);
 
@@ -298,6 +304,7 @@ export default function App() {
 
   function pauseCamera() {
     stopStream();
+    setDisplay(null);
     setCamera("paused");
   }
 
@@ -310,6 +317,8 @@ export default function App() {
     try { await api("/api/logout", { method: "POST" }); } catch { /* already out */ }
     setMessages([]);
     setMood([]);
+    setCheckIns(new Set());
+    setLastCheckIn(null);
     setReplyNotes(new Map());
     setSession("out");
   }

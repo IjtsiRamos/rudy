@@ -53,12 +53,16 @@ class EnsureModelTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertFalse(self.path.with_suffix(".onnx.part").exists())
 
-    def test_existing_wrong_file_not_overwritten(self):
+    def test_corrupt_existing_file_quarantined_and_redownloaded(self):
         self.path.parent.mkdir(parents=True)
-        self.path.write_bytes(b"my own weights")
-        with self.assertRaises(RuntimeError):
+        self.path.write_bytes(b"corrupt weights")
+        with mock.patch.object(model_download.urllib.request, "urlopen",
+                               return_value=FakeResponse(PAYLOAD)):
             model_download.ensure_model(self.path, "https://example.test/m.onnx", DIGEST)
-        self.assertEqual(self.path.read_bytes(), b"my own weights")
+        self.assertEqual(self.path.read_bytes(), PAYLOAD)
+        quarantined = list(self.path.parent.glob("model.onnx.corrupt-*"))
+        self.assertEqual(len(quarantined), 1)
+        self.assertEqual(quarantined[0].read_bytes(), b"corrupt weights")
 
     def test_network_failure_clear_error_no_partial(self):
         with mock.patch.object(model_download.urllib.request, "urlopen",
@@ -91,7 +95,34 @@ class EnsureModelsTests(unittest.TestCase):
     def test_ensure_models_downloads_each(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(model_download, "ensure_model",
-                                  side_effect=lambda path, url, sha: path) as ensure:
+                                  side_effect=lambda path, url, sha, size=None: path) as ensure:
             paths = model_download.ensure_models(Path(tmp))
         self.assertEqual(set(paths), set(model_download.MODELS))
         self.assertEqual(ensure.call_count, 3)
+
+
+class StartupDownloadTests(unittest.TestCase):
+    def test_startup_downloads_and_reports_ready(self):
+        with mock.patch.object(model_download, "ensure_models", return_value={}), \
+                mock.patch.dict(os.environ, {"AUTO_DOWNLOAD_MODEL": "true"}):
+            status = model_download.download_models_at_startup()
+        self.assertTrue(status["ready"])
+
+    def test_startup_offline_never_raises(self):
+        with mock.patch.object(model_download, "ensure_models",
+                               side_effect=RuntimeError("offline")), \
+                mock.patch.object(model_download, "missing_models",
+                                  return_value=["yunet"]), \
+                mock.patch.dict(os.environ, {"AUTO_DOWNLOAD_MODEL": "true"}):
+            status = model_download.download_models_at_startup()
+        self.assertFalse(status["ready"])
+        self.assertEqual(status["missing"], ["yunet"])
+
+    def test_startup_opt_out_reports_missing(self):
+        with mock.patch.object(model_download, "ensure_models") as ensure, \
+                mock.patch.object(model_download, "missing_models",
+                                  return_value=["enet_b2_7"]), \
+                mock.patch.dict(os.environ, {"AUTO_DOWNLOAD_MODEL": "false"}):
+            status = model_download.download_models_at_startup()
+        ensure.assert_not_called()
+        self.assertFalse(status["ready"])

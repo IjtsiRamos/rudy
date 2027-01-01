@@ -584,7 +584,7 @@
     const PET_CAPTIONS = {happy:"dancing with you ♪",sad:"sitting with you",angry:"grumbling in solidarity",
       fear:"hiding a little",disgust:"ew. agreed.",surprise:"!!",neutral:"just vibing",idle:"waiting for you"};
 
-    let authMode = "login", stream = null, timer = null, busy = false, cameraStarted = false;
+    let authMode = "login", stream = null, timer = null, busy = false, cameraStarted = false, cameraStarting = false, moodTimer = null;
     let errorStreak = 0;
     const smooth = {expression:null, confidence:0, candidate:null, count:0};
     const checkIns = new Set();
@@ -766,6 +766,7 @@
         $("chip-top3").textContent = (result.top3 || []).map(
           i => i.expression + " " + Math.round(i.confidence * 100) + "%").join(" · ");
         setPet(smooth.expression, smooth.confidence, true);
+        if (result.notice) setCameraUI("live", result.notice);
         if (result.triggered && result.response) {
           checkIns.add(result.response);
           const n = $("checkin-notice");
@@ -782,9 +783,11 @@
     }
 
     async function startCamera() {
+      if (cameraStarting || stream) return;
+      cameraStarting = true;
+      try {
       if (!navigator.mediaDevices?.getUserMedia) { setCameraUI("unavailable"); return; }
       setCameraUI("starting", "");
-      try {
         stream = await navigator.mediaDevices.getUserMedia(
           {video:{facingMode:"user", width:{ideal:1280}, height:{ideal:960}}, audio:false});
         $("video").srcObject = stream;
@@ -796,20 +799,23 @@
       } catch (error) {
         if (error.name === "NotFoundError" || error.name === "OverconstrainedError") setCameraUI("unavailable");
         else setCameraUI("denied");
-      }
+      } finally { cameraStarting = false; }
     }
 
     function enterApp() {
       $("auth-wrap").hidden = true; $("app").hidden = false;
       loadMood();
-      setInterval(loadMood, 20000);
+      if (moodTimer) clearInterval(moodTimer);
+      moodTimer = setInterval(loadMood, 20000);
       // Camera starts once, automatically — one prompt at the beginning.
       if (!cameraStarted) { cameraStarted = true; startCamera(); }
     }
     function signOutUI() {
       stopStream(); cameraStarted = false;
+      if (moodTimer) clearInterval(moodTimer); moodTimer = null;
       smooth.expression = null; smooth.confidence = 0;
-      replyNotes.clear();
+      replyNotes.clear(); checkIns.clear(); shownMessages = []; pendingText = null;
+      renderMessages([]);
       $("app").hidden = true; $("auth-wrap").hidden = false;
       setCameraUI("idle", "");
     }
