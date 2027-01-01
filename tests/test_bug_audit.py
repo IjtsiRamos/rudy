@@ -1,4 +1,4 @@
-import os, tempfile, unittest
+import os, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -23,7 +23,7 @@ class BugAuditTests(unittest.TestCase):
         tracker = TriggerTracker(expressions={"sad"}, min_confidence=0.5,
                                  hold_seconds=0, cooldown_seconds=300)
         # prime hold
-        tracker.observe("sad", 0.9, now=0)
+        tracker.observe("sad", 0.9, now=time.monotonic())
         with mock.patch.object(main.detector, "detect_detailed", return_value=detection), \
              mock.patch.object(main, "tracker_for", return_value=tracker), \
              mock.patch.object(main.agent, "run_agent", side_effect=RuntimeError("no key")), \

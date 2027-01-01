@@ -27,16 +27,29 @@ Docker) is the base (vision has since moved to the ONNX ensemble below); everyth
   variants), configurable via `TRIGGER_EXPRESSIONS`. An expression must
   hold at or above `EXPRESSION_THRESHOLD` (default 0.5, ensemble-averaged probabilities) for
   `TRIGGER_HOLD_SECONDS` (default 5) so one flickery frame never
-  interrupts. After a check-in, `TRIGGER_COOLDOWN_SECONDS` (default 300)
-  must pass before Rudy may interrupt again. A manual "Check expression
-  now" snapshot is also available and respects the cooldown.
+  interrupts. One check-in per mood episode, no double text: once Rudy
+  has asked about a mood (or decided to stay quiet), that same mood
+  continuing never triggers again, however long it lasts. He asks
+  again only when the expression changes to a different sustained
+  mood. Sustained neutral / no-face / below-threshold reads
+  (`TRIGGER_EPISODE_RESET_SECONDS`, default 30) or a long camera gap
+  end the episode, so the same mood later is fresh. Aliases are one
+  mood (anger=angry, happy=happiness). Episode state is in-memory, so
+  restarting the app resets it. A manual "Check expression now"
+  snapshot is immediate for a new/changed mood and also respects the
+  no-double-text rule. (`TRIGGER_COOLDOWN_SECONDS` is still accepted
+  but no longer gates check-ins; the episode rule replaces it.)
 - **The agent.** Rudy is a LangGraph agent with persistent memory via
   checkpoints and a database, following the deep-agent pattern (agent-owned
   memory + skills as files) in plain LangGraph — the `deepagents` harness
   itself was evaluated and not adopted: it brings a general filesystem /
   shell / subagent tool suite that is heavier and broader than a local
-  companion needs, and harder to mock in tests. On a trigger Rudy checks
-  his memory and asks an informed question. Memory consists of:
+  companion needs, and harder to mock in tests. On a trigger Rudy — a
+  little robot learning human emotions — checks his memory and asks
+  one curious learning question using your username ("Why is ixi
+  happy? What is ixi doing?"), then remembers your answer as a
+  lesson. Your username and user id are passed in his context every
+  turn. Memory consists of:
   - chat history and the mood track (`mood_events`) in the database,
   - Rudy's own workspace files, which he manages himself through tools
     (there is no memories/skills section in the UI — you just talk):
@@ -54,8 +67,8 @@ Docker) is the base (vision has since moved to the ONNX ensemble below); everyth
   non-local use) and, into an empty workspace only, a starter
   `MEMORY.md` plus a `Responding to moods` skill: how to respond to
   each detected expression (angry, sad, fear, disgust, surprise, happy,
-  neutral — acknowledge first, one informed question, not a
-  therapist/alarm, uncertainty, when to stay quiet). Seeding never
+  neutral — one curious learning question per mood using your
+  username, not a therapist/alarm, uncertainty, when to stay quiet). Seeding never
   overwrites existing files. The guidance is a tool for Rudy, not the
   user: his system prompt tells him to call `get_mood_guidance` himself
   before responding to a mood check-in.
@@ -66,7 +79,8 @@ Docker) is the base (vision has since moved to the ONNX ensemble below); everyth
   skill's full instructions (`read_skill`). Small in-chat notices
   ("Remembered: …", "Learned a skill: …") show what he filed. On a
   trigger he may skip the check-in (`stay_quiet`) when the timing is bad.
-- **Persona.** Rudy is warm, playful, and observant. He openly knows he
+- **Persona.** Rudy is a warm, playful little robot learning emotions
+  from his human. He openly knows he
   watches expressions. He is not a therapist and not an alarm. Expression
   predictions are uncertain and are not a diagnosis; he never claims to
   know what the user feels.
@@ -169,7 +183,7 @@ See `.env.example`. Key variables: `OPENAI_API_KEY`, `OPENAI_MODEL`,
 `DATABASE_URL` (SQLite default; `postgresql://...` also supported),
 `MODELS_DIR`, `AUTO_DOWNLOAD_MODEL`, `FACE_SCORE_THRESHOLD`,
 `FACE_CROP_MARGIN`, `ENET_WEIGHT`, `TRIGGER_EXPRESSIONS`, `EXPRESSION_THRESHOLD`,
-`TRIGGER_HOLD_SECONDS`, `TRIGGER_COOLDOWN_SECONDS`, `MEMORY_DIR`,
+`TRIGGER_HOLD_SECONDS`, `TRIGGER_EPISODE_RESET_SECONDS`, `MEMORY_DIR`,
 `COOKIE_SECURE`, `SEED_USERNAME`, `SEED_PASSWORD`, `SEED_USER`.
 
 ## Optional: Docker Compose + Postgres
@@ -188,7 +202,7 @@ default and is less tested than the local SQLite path.
 .venv/bin/python -m unittest discover -s tests
 ```
 
-Tests mock the classifier and OpenAI; they cover trigger hold/cooldown/
+Tests mock the classifier and OpenAI; they cover trigger hold/mood-episode no-double-text/
 several expressions/threshold, mood-event writes and summary, agent-owned
 memory/skill files and tools, legacy DB/file migration, SQLite
 initialization, and the API endpoints. No database
