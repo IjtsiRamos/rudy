@@ -49,7 +49,7 @@ class ToolTests(unittest.TestCase):
             return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
     def test_agent_can_glance_and_remember_without_storing_the_frame(self):
-        with patch("app.agent.detector.detect", return_value=("happy", 0.9)) as detect:
+        with patch("app.agent.detector.detect_detailed", return_value=agent.detector.Detection("happy", 0.9, [{"expression": "happy", "confidence": 0.9}], True, [0, 0, 10, 10])) as detect:
             reply, actions, model = self.run_with(
                 [call("check_expression"), call("remember", note="Interview on Friday"),
                  AIMessage(content="Good luck!")],
@@ -67,7 +67,7 @@ class ToolTests(unittest.TestCase):
         self.assertNotIn(FRAME, stored)
 
     def test_no_frame_means_no_classification(self):
-        with patch("app.agent.detector.detect") as detect:
+        with patch("app.agent.detector.detect_detailed") as detect:
             _, actions, _ = self.run_with(
                 [call("check_expression"), AIMessage(content="Camera is off.")], prompt="Look at me")
         detect.assert_not_called()

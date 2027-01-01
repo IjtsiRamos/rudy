@@ -23,7 +23,7 @@ class FakeResponse(io.BytesIO):
 class EnsureModelTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self.tmp.name) / "models" / "expression.pt"
+        self.path = Path(self.tmp.name) / "models" / "model.onnx"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -41,7 +41,7 @@ class EnsureModelTests(unittest.TestCase):
         self.path.parent.mkdir(parents=True)
         self.path.write_bytes(PAYLOAD)
         with mock.patch.object(model_download.urllib.request, "urlopen") as urlopen:
-            model_download.ensure_model(self.path, sha256=DIGEST)
+            model_download.ensure_model(self.path, "https://example.test/m.onnx", DIGEST)
         urlopen.assert_not_called()
 
     def test_hash_mismatch_discards_file(self):
@@ -51,13 +51,13 @@ class EnsureModelTests(unittest.TestCase):
                 model_download.ensure_model(
                     self.path, url="https://example.test/m.pt", sha256=DIGEST)
         self.assertFalse(self.path.exists())
-        self.assertFalse(self.path.with_suffix(".pt.part").exists())
+        self.assertFalse(self.path.with_suffix(".onnx.part").exists())
 
     def test_existing_wrong_file_not_overwritten(self):
         self.path.parent.mkdir(parents=True)
         self.path.write_bytes(b"my own weights")
         with self.assertRaises(RuntimeError):
-            model_download.ensure_model(self.path, sha256=DIGEST)
+            model_download.ensure_model(self.path, "https://example.test/m.onnx", DIGEST)
         self.assertEqual(self.path.read_bytes(), b"my own weights")
 
     def test_network_failure_clear_error_no_partial(self):
@@ -77,3 +77,21 @@ class EnsureModelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EnsureModelsTests(unittest.TestCase):
+    def test_all_pipeline_models_pinned(self):
+        self.assertEqual(set(model_download.MODELS),
+                         {"yunet", "mobilefacenet", "enet_b2_7"})
+        for _name, (_file, url, sha, size) in model_download.MODELS.items():
+            self.assertTrue(url.startswith("https://"))
+            self.assertEqual(len(sha), 64)
+            self.assertGreater(size, 0)
+
+    def test_ensure_models_downloads_each(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(model_download, "ensure_model",
+                                  side_effect=lambda path, url, sha: path) as ensure:
+            paths = model_download.ensure_models(Path(tmp))
+        self.assertEqual(set(paths), set(model_download.MODELS))
+        self.assertEqual(ensure.call_count, 3)

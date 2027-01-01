@@ -92,12 +92,19 @@ def build_tools(conn, user_id, frame=None, actions=None, check_in=False):
         if not frame:
             return "No camera frame right now: the camera is off, paused, or still starting."
         try:
-            expression, confidence = detector.detect(frame)
+            result = detector.detect_detailed(frame)
         except (ValueError, RuntimeError):
             return "The classifier could not read the camera right now."
-        actions.append(f"Glanced at your expression: looked {expression}")
+        if not result.face_found:
+            return "No face found in the camera frame right now."
+        actions.append(
+            f"Glanced at your expression: looked {result.expression}")
+        top3 = ", ".join(
+            f"{item['expression']} {item['confidence']:.0%}"
+            for item in result.top3)
         return (
-            f"Classifier guess: {expression} ({confidence:.0%}). "
+            f"Classifier guess: {result.expression} "
+            f"({result.confidence:.0%}); top-3: {top3}. "
             "This is an uncertain guess, not how they feel."
         )
 

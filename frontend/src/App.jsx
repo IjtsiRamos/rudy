@@ -13,7 +13,7 @@ import Pet from "./Pet.jsx";
 // cooldown before Rudy checks in.
 
 const FRAME_INTERVAL_MS = 1000;
-const FRAME_WIDTH = 320;
+const FRAME_WIDTH = 640; // enough pixels for a real face crop
 const MOOD_REFRESH_MS = 20000;
 
 const EXPRESSION_META = {
@@ -172,6 +172,12 @@ export default function App() {
       });
       errorStreakRef.current = 0;
       setCameraNotice("");
+      if (result.face_found === false) {
+        // No face, no guess — show it plainly instead of a stale mood.
+        smoothRef.current = { expression: null, confidence: 0, candidate: null, candidateCount: 0 };
+        setDisplay({ expression: "no face", confidence: 0, top3: [], faceFound: false });
+        return;
+      }
 
       // Smooth the overlay so it reads like a mood, not a slot machine:
       // confidence is an EMA, and the label only changes after the new
@@ -199,7 +205,7 @@ export default function App() {
           s.candidateCount = 0;
         }
       }
-      setDisplay({ expression: s.expression, confidence: s.confidence });
+      setDisplay({ expression: s.expression, confidence: s.confidence, top3: result.top3 || [], faceFound: true });
 
       if (result.triggered && result.response) {
         setCheckIns((prev) => new Set(prev).add(result.response));
@@ -539,8 +545,16 @@ export default function App() {
                           <span className="label">{display.expression}</span>
                         </div>
                         <div className="hint">
-                          {metaFor(display.expression).note || "Rudy's best guess, not a diagnosis"}
+                          {display.faceFound === false
+                            ? "Rudy can't see a face — center yours in frame, good light helps"
+                            : metaFor(display.expression).note || "Rudy's best guess, not a diagnosis"}
                         </div>
+                        {display.top3?.length > 0 && (
+                          <div className="top3" title="Top-3 ensemble probabilities (debug)">
+                            {display.top3.map((item) =>
+                              `${item.expression} ${Math.round(item.confidence * 100)}%`).join(" · ")}
+                          </div>
+                        )}
                       </>
                     ) : (
                       <>

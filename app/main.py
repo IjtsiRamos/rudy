@@ -219,12 +219,17 @@ def process_image(data, user_id, manual=False):
     the expression is a trigger above threshold and cooldown allows.
     """
     try:
-        expression, confidence = detector.detect(data)
+        result = detector.detect_detailed(data)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except RuntimeError as exc:
         # e.g. model weights missing: chat still works, expression is clear.
         raise HTTPException(503, str(exc)) from exc
+    if not result.face_found:
+        # No face, no guess: never classify the whole frame, never record
+        # a mood event or trigger a check-in from background/clothing.
+        return {**result.as_dict(), "triggered": False, "response": ""}
+    expression, confidence = result.expression, result.confidence
     tracker = tracker_for(user_id)
     triggered = (tracker.manual(expression, confidence) if manual
                  else tracker.observe(expression, confidence))
@@ -236,8 +241,7 @@ def process_image(data, user_id, manual=False):
                 reply = agent.run_agent(conn, user_id, expression=expression)
     except Exception as exc:
         raise HTTPException(503, "Expression or chat service unavailable") from exc
-    return {"expression": expression, "confidence": confidence,
-            "triggered": triggered, "response": reply}
+    return {**result.as_dict(), "triggered": triggered, "response": reply}
 
 
 @app.get("/api/mood")

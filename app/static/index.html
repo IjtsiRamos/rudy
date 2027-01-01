@@ -532,7 +532,7 @@
             <div class="expression-overlay" id="expression-overlay" hidden>
               <div class="expression-chip">
                 <div class="label-row"><span class="swatch" id="chip-swatch"></span><span class="label" id="chip-label">Looking…</span></div>
-                <div class="hint" id="chip-hint">First read takes a second or two.</div>
+                <div class="hint" id="chip-hint">First read takes a second or two.</div><div class="hint" id="chip-top3" style="opacity:.75;font-size:.72rem"></div>
               </div>
             </div>
           </div>
@@ -657,8 +657,8 @@
       const video = $("video");
       if (!stream || !video.videoWidth) return null;
       const canvas = document.createElement("canvas");
-      canvas.width = 320;
-      canvas.height = Math.round(video.videoHeight / video.videoWidth * 320);
+      canvas.width = 640;
+      canvas.height = Math.round(video.videoHeight / video.videoWidth * 640);
       canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
       return canvas;
     }
@@ -741,6 +741,14 @@
         const result = await api("/api/expression" + (manual ? "?manual=true" : ""),
           {method:"POST", headers:{"Content-Type":"image/jpeg"}, body:blob});
         errorStreak = 0; setCameraUI("live", "");
+        if (result.face_found === false) {
+          smooth.expression = null; smooth.confidence = 0; smooth.candidate = null; smooth.count = 0;
+          $("chip-label").textContent = "no face";
+          $("chip-hint").textContent = "Rudy can't see a face — center yours in frame, good light helps";
+          $("chip-top3").textContent = "";
+          setPet(null, 0, false);
+          return;
+        }
         if (!smooth.expression || result.expression === smooth.expression) {
           smooth.expression = result.expression; smooth.candidate = null; smooth.count = 0;
           smooth.confidence = smooth.confidence ? smooth.confidence*.55 + result.confidence*.45 : result.confidence;
@@ -755,6 +763,8 @@
         $("chip-swatch").style.background = color;
         $("chip-label").textContent = smooth.expression;
         $("chip-hint").textContent = note;
+        $("chip-top3").textContent = (result.top3 || []).map(
+          i => i.expression + " " + Math.round(i.confidence * 100) + "%").join(" · ");
         setPet(smooth.expression, smooth.confidence, true);
         if (result.triggered && result.response) {
           checkIns.add(result.response);

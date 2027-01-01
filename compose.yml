@@ -20,7 +20,7 @@ services:
       DATABASE_URL: postgresql://rudy:${POSTGRES_PASSWORD}@db:5432/rudy
       OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
-      YOLO_MODEL_PATH: /models/expression.pt
+      MODELS_DIR: /models
       TRIGGER_EXPRESSIONS: ${TRIGGER_EXPRESSIONS:-anger,angry,sad,sadness,fear,disgust,surprise,happy,happiness}
       EXPRESSION_THRESHOLD: ${EXPRESSION_THRESHOLD:-0.6}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}

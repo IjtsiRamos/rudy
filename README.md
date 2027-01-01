@@ -7,7 +7,7 @@ with an informed question based on what he remembers.
 
 This README is the spec, from the design interview with Ijtsi (2027-01-01).
 The original skeleton (FastAPI + YOLO classifier + LangGraph + Postgres +
-Docker) is the base; everything below is the agreed POC shape.
+Docker) is the base (vision has since moved to the ONNX ensemble below); everything below is the agreed POC shape.
 
 ## Spec
 
@@ -16,15 +16,16 @@ Docker) is the base; everything below is the agreed POC shape.
 - **Local first, everything local for the POC.** Webcam, vision, database,
   memory files, and the web page all run on her machine. No Docker for the
   beginning. The single cloud call is the OpenAI API when Rudy responds.
-- **Vision pipeline.** YOLO expression classification on webcam frames.
-  The browser captures a downscaled frame about once a second (frame
-  skipping keeps CPU-only machines sane) and posts it to the local backend.
-  CPU-only is the design target: small model, modest frame rate, smoothing
-  via the hold rule below.
+- **Vision pipeline.** Face-first ONNX ensemble (below): YuNet finds and
+  landmark-aligns the face, then two classifiers trained on real color
+  faces (AffectNet + RAF-DB) vote. The browser captures a 640px-wide
+  frame about once a second and posts it to the local backend; the whole
+  frame is never classified, and no face means no guess. CPU-only is the
+  design target (~0.7s/frame measured; the 1s cadence skips if busy).
 - **Triggers.** Several basic expressions can trigger a check-in
   (default: anger, sad, fear, disgust, surprise, happy — plus label
   variants), configurable via `TRIGGER_EXPRESSIONS`. An expression must
-  hold at or above `EXPRESSION_THRESHOLD` (default 0.6) for
+  hold at or above `EXPRESSION_THRESHOLD` (default 0.5, ensemble-averaged probabilities) for
   `TRIGGER_HOLD_SECONDS` (default 5) so one flickery frame never
   interrupts. After a check-in, `TRIGGER_COOLDOWN_SECONDS` (default 300)
   must pass before Rudy may interrupt again. A manual "Check expression
@@ -113,60 +114,57 @@ git-ignored. Delete them to start fresh.
 Frontend development instead of building: `cd frontend && npm run dev`
 (Vite proxies `/api` to the backend on port 8000).
 
-## Expression model weights
+## Expression recognition
 
-Rudy needs **YOLO classification** weights trained for facial expressions
-at `models/expression.pt` (or set `YOLO_MODEL_PATH`). A general
-object-detection model will not work, and the classifier receives the
-whole (downscaled) camera frame, so framing should match training.
+**Root cause of the old "everything is happy" bug:** the first model was
+a YOLO11s classifier trained on FER2013 — tight, grayscale 48px face
+crops — fed the whole downscaled color webcam frame. The face was small,
+background and clothing dominated, and the input distribution matched
+nothing in training, so sad, angry and happy all read as "happy". No
+credible downloadable YOLO-cls weights trained on real color faces
+(AffectNet/RAF-DB) exist, so Rudy went directly to the higher path
+instead of incrementally patching FER2013:
 
-**First run downloads them for you.** If the weights file is missing, the
-first expression analysis fetches the pinned default model (below),
-verifies its SHA256, and saves it to `models/expression.pt` (git-ignored,
-~11 MB). To fetch explicitly during setup instead:
-`python scripts/download_model.py`. To opt out (offline, or you supply
-your own weights): `AUTO_DOWNLOAD_MODEL=false`. Without weights the app
-still runs: chat works, and expression analysis returns a clear 503.
-Predictions are never faked.
+1. **YuNet** face detector (OpenCV Zoo, MIT, 0.2 MB) finds the largest
+   face + 5 landmarks. No face → `no_face`, confidence 0, nothing
+   recorded, no check-in. The whole frame is never classified.
+2. **HSEmotion EfficientNet-B2** (`enet_b2_7`, 30.8 MB; Apache-2.0 code,
+   trained on AffectNet — AffectNet's own terms apply to its data):
+   260x260 color crop with margin. This model family reports ~65%
+   AffectNet-7 accuracy (AffectNet is hard; 100% would be a red flag).
+3. **OpenCV Zoo MobileFaceNet** (Apache-2.0, 4.8 MB; Progressive Teacher,
+   trained on RAF-DB, 88.27% reported RAF-DB accuracy): 112x112
+   landmark-aligned crop.
+4. Probabilities are averaged (`ENET_WEIGHT`, default 0.5), each model
+   also sees a horizontal flip, and the API/UI expose the **top-3**
+   (`sad 42% · angry 31% · neutral 15%` under the label) so recognition
+   can be debugged live instead of guessed at.
 
-Default model: `weights/modelA_yolo11s_96.pt` from
-[reskyayu/fer2013-yolo11s-ensemble](https://huggingface.co/reskyayu/fer2013-yolo11s-ensemble)
-on Hugging Face — a YOLO11s classification checkpoint trained on FER2013
-at 96px (one half of a two-model ensemble reporting 70.41% top-1 on the
-FER2013 test set; expect somewhat less from this single checkpoint).
-Classes: angry, disgust, fear, happy, neutral, sad, surprise — matching
-`TRIGGER_EXPRESSIONS` defaults. The publisher states no explicit license
-for the weights, and Ultralytics YOLO is AGPL-3.0, so treat this default
-as personal-POC only.
+Classes: angry, disgust, fear, happy, neutral, sad, surprise. Models run
+as ONNX through OpenCV DNN on CPU — no torch/ultralytics anymore.
 
-Safety note: `.pt` weights are pickle-based and loading them can execute
-code. That is why the download is pinned to an exact URL + SHA256 in
-`app/model_download.py` and verified before use, and why you should only
-ever point `YOLO_MODEL_PATH`/`YOLO_MODEL_URL` at sources you trust.
+**First run downloads them for you** (~36 MB total, pinned URLs + SHA256
+verified, saved git-ignored under `models/`; see
+`app/model_download.py`). Explicit fetch: `python scripts/download_model.py`.
+Opt out with `AUTO_DOWNLOAD_MODEL=false` (then place the three files in
+`MODELS_DIR` yourself). Without weights chat still works and expression
+analysis returns a clear 503; predictions are never faked.
 
-Replacing the model later:
-
-1. **Train your own** (recommended for label control): fine-tune a small
-   YOLO classification model (e.g. `yolo11n-cls`) with Ultralytics on a
-   facial-expression dataset such as FER2013 or AffectNet, with class
-   names matching `TRIGGER_EXPRESSIONS`. CPU inference with a nano/small
-   model at ~1 fps is comfortable. Point `YOLO_MODEL_PATH` at it and set
-   `AUTO_DOWNLOAD_MODEL=false` (or `YOLO_MODEL_SHA256` to its hash).
-2. **Use another published community model**, checking license and label
-   names first; set `YOLO_MODEL_URL` + `YOLO_MODEL_SHA256` to pin it.
-3. **Fallback classifier architecture** (future work, not in POC): YOLO
-   face detection + a separate emotion classifier (e.g. HSEmotion/FER)
-   on the cropped face. This usually beats whole-frame classification
-   when the face is small in frame.
-
-Ultralytics is distributed under AGPL-3.0 or a commercial license; review
-its licensing before deployment.
+**Getting good reads:** face centered and reasonably large in frame,
+even frontal light (backlight kills expression detail), look at the
+camera. The top-3 line is the calibration tool: if sad shows as
+`neutral 45% · sad 40%`, lower `EXPRESSION_THRESHOLD` (default 0.5) or
+raise `ENET_WEIGHT`; if the face flickers in/out, lower
+`FACE_SCORE_THRESHOLD` (default 0.6). Predictions describe how an
+expression looks, not how Ijtsi feels — fear/disgust remain the hardest
+classes in every published model.
 
 ## Configuration
 
 See `.env.example`. Key variables: `OPENAI_API_KEY`, `OPENAI_MODEL`,
 `DATABASE_URL` (SQLite default; `postgresql://...` also supported),
-`YOLO_MODEL_PATH`, `TRIGGER_EXPRESSIONS`, `EXPRESSION_THRESHOLD`,
+`MODELS_DIR`, `AUTO_DOWNLOAD_MODEL`, `FACE_SCORE_THRESHOLD`,
+`FACE_CROP_MARGIN`, `ENET_WEIGHT`, `TRIGGER_EXPRESSIONS`, `EXPRESSION_THRESHOLD`,
 `TRIGGER_HOLD_SECONDS`, `TRIGGER_COOLDOWN_SECONDS`, `MEMORY_DIR`,
 `COOKIE_SECURE`, `SEED_USERNAME`, `SEED_PASSWORD`, `SEED_USER`.
 

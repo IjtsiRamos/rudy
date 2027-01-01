@@ -28,7 +28,7 @@ def trigger_expressions():
 
 
 def threshold():
-    return float(os.getenv("EXPRESSION_THRESHOLD", "0.6"))
+    return float(os.getenv("EXPRESSION_THRESHOLD", "0.5"))
 
 
 class TriggerTracker:
