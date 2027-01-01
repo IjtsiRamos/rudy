@@ -90,10 +90,6 @@ export default function App() {
   const [lastCheckIn, setLastCheckIn] = useState(null);
   const [mood, setMood] = useState([]);
 
-  const [contextText, setContextText] = useState("");
-  const [contextKind, setContextKind] = useState("memories");
-  const [contextStatus, setContextStatus] = useState("");
-  const [saved, setSaved] = useState({ memories: [], skills: [] });
   const [replyNotes, setReplyNotes] = useState(() => new Map());
 
   const videoRef = useRef(null);
@@ -115,14 +111,6 @@ export default function App() {
       setMood(await api("/api/mood"));
     } catch {
       /* mood strip is decorative; never block the page on it */
-    }
-  }, []);
-
-  const loadMemories = useCallback(async () => {
-    try {
-      setSaved(await api("/api/context"));
-    } catch {
-      /* the list is secondary; never block the page on it */
     }
   }, []);
 
@@ -283,10 +271,6 @@ export default function App() {
     }
   }, [session, startCamera]);
 
-  useEffect(() => {
-    if (session === "in") loadMemories();
-  }, [session, loadMemories]);
-
   // If the <video> mounts after the stream arrived, attach it then.
   useEffect(() => {
     if (camera === "live" && videoRef.current && streamRef.current &&
@@ -297,6 +281,14 @@ export default function App() {
   }, [camera]);
 
   useEffect(() => () => stopStream(), [stopStream]);
+
+  // If reads stop arriving (backend hiccup), Mote should drift back to
+  // idle instead of holding a stale mood forever.
+  useEffect(() => {
+    if (!display) return undefined;
+    const id = setTimeout(() => setDisplay(null), 6000);
+    return () => clearTimeout(id);
+  }, [display]);
 
   function pauseCamera() {
     stopStream();
@@ -312,7 +304,6 @@ export default function App() {
     try { await api("/api/logout", { method: "POST" }); } catch { /* already out */ }
     setMessages([]);
     setMood([]);
-    setSaved({ memories: [], skills: [] });
     setReplyNotes(new Map());
     setSession("out");
   }
@@ -352,8 +343,8 @@ export default function App() {
       const frame = canvas ? canvas.toDataURL("image/jpeg", 0.8).split(",")[1] : null;
       const result = await api("/api/chat", json({ content, frame }));
       if (result.actions.length) {
+        // Small in-chat notices: "Remembered: …", "Learned a skill: …".
         setReplyNotes((prev) => new Map(prev).set(result.response, result.actions));
-        loadMemories();
       }
       await loadMessages();
     } catch (error) {
@@ -363,32 +354,6 @@ export default function App() {
     } finally {
       setSending(false);
       composerRef.current?.focus();
-    }
-  }
-
-  async function saveContext(event) {
-    event.preventDefault();
-    setContextStatus("");
-    try {
-      await api(`/api/context/${contextKind}`, json({ content: contextText.trim() }));
-      setContextText("");
-      loadMemories();
-      setContextStatus(
-        contextKind === "memories"
-          ? "Saved. Rudy will remember that."
-          : "Saved. Rudy will keep that skill in mind.",
-      );
-    } catch (error) {
-      setContextStatus(error.message);
-    }
-  }
-
-  async function forget(kind, id) {
-    try {
-      await api(`/api/context/${kind}/${id}`, { method: "DELETE" });
-      await loadMemories();
-    } catch (error) {
-      setContextStatus(error.message);
     }
   }
 
@@ -437,12 +402,12 @@ export default function App() {
             <div className="field">
               <label htmlFor="password">Password</label>
               <input id="password" type="password" value={password} required
-                minLength={12} maxLength={128}
+                minLength={3} maxLength={128}
                 autoComplete={authMode === "register" ? "new-password" : "current-password"}
-                placeholder="At least 12 characters"
+                placeholder="At least 3 characters"
                 onChange={(e) => setPassword(e.target.value)} />
               {authMode === "register" && (
-                <span className="hint">12+ characters. This account lives only on this machine.</span>
+                <span className="hint">3+ characters for now (local POC). This account lives only on this machine.</span>
               )}
             </div>
             <button className="btn btn-primary" disabled={authBusy}>
@@ -653,54 +618,6 @@ export default function App() {
             </div>
           </details>
 
-          <details className="card settings">
-            <summary>What Rudy remembers</summary>
-            <div className="settings-body">
-              <p className="sub">
-                Rudy saves things you tell him, and you can add your own. Delete
-                anything you would rather he forgot.
-              </p>
-              {contextStatus && (
-                <div className={`notice ${contextStatus.startsWith("Saved") ? "good" : "error"}`}
-                  role="status">{contextStatus}</div>
-              )}
-              <form className="context-form" onSubmit={saveContext}>
-                <div className="field">
-                  <label htmlFor="context-text">Memory or skill</label>
-                  <textarea id="context-text" rows={3} required maxLength={2000}
-                    value={contextText}
-                    placeholder="e.g. Work has been mostly coordination lately; I miss real engineering."
-                    onChange={(e) => setContextText(e.target.value)} />
-                </div>
-                <div className="row">
-                  <div className="field" style={{ flex: "0 1 200px" }}>
-                    <label htmlFor="context-kind">Kind</label>
-                    <select id="context-kind" value={contextKind}
-                      onChange={(e) => setContextKind(e.target.value)}>
-                      <option value="memories">Memory</option>
-                      <option value="skills">Skill</option>
-                    </select>
-                  </div>
-                  <button className="btn btn-plum" style={{ alignSelf: "flex-end" }}>
-                    Save for Rudy
-                  </button>
-                </div>
-              </form>
-              <ul className="memory-list">
-                {["memories", "skills"].flatMap((kind) =>
-                  saved[kind].map((entry) => (
-                    <li key={`${kind}-${entry.id}`}>
-                      <span>{kind === "skills" ? "Skill: " : ""}{entry.content}</span>
-                      <button type="button" className="btn btn-ghost btn-small"
-                        onClick={() => forget(kind, entry.id)}>
-                        Forget
-                      </button>
-                    </li>
-                  )),
-                )}
-              </ul>
-            </div>
-          </details>
         </div>
 
         <section className="card chat-card" aria-label="Chat with Rudy">
@@ -708,7 +625,7 @@ export default function App() {
             <RudyFace size="small" />
             <div>
               <h2>Talk with Rudy</h2>
-              <p className="sub">He remembers your chats, moods, and what you save for him.</p>
+              <p className="sub">He keeps his own memory and skills — just talk; he files things himself.</p>
             </div>
           </div>
 

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from app import agent, db, detector
+from app import agent, db, detector, memory_files
 from app.trigger import TriggerTracker
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ async def lifespan(app):
     if not 0 <= threshold <= 1:
         raise ValueError("EXPRESSION_THRESHOLD must be between 0 and 1")
     db.initialize()
+    seed_default_user()
     yield
 
 
@@ -44,7 +45,9 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 class Credentials(BaseModel):
     username: str = Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_]+$")
-    password: str = Field(min_length=12, max_length=128)
+    # Local POC only: 3-character minimum for now. Raise this (and the
+    # frontend hint) before Rudy is reachable by anyone else.
+    password: str = Field(min_length=3, max_length=128)
 
 
 class TextInput(BaseModel):
@@ -56,13 +59,40 @@ class ChatInput(TextInput):
     frame: str | None = Field(default=None, max_length=MAX_IMAGE_BYTES * 4 // 3 + 4)
 
 
-CONTEXT_KINDS = ("memories", "skills")
 
 
 def password_hash(password, salt=None):
     salt = salt or secrets.token_hex(16)
     digest = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1)
     return f"{salt}:{digest.hex()}"
+
+
+def seed_default_user():
+    """Create the local POC user (default ixi / 123) if absent, and seed
+    Rudy's mood-guidance memory/skill into their empty workspace.
+
+    Idempotent and non-destructive: an existing user keeps their current
+    password, and a non-empty memory workspace is never overwritten.
+    Local only — override with SEED_USERNAME/SEED_PASSWORD, or disable
+    with SEED_USER=false, and remove/change before any non-local use.
+    Returns the user id, or None if seeding is disabled.
+    """
+    if os.getenv("SEED_USER", "true").lower() == "false":
+        return None
+    username = os.getenv("SEED_USERNAME", "ixi")
+    password = os.getenv("SEED_PASSWORD", "123")
+    with db.connect() as conn:
+        user = conn.execute(
+            "INSERT INTO users (username, password_hash) VALUES (%s, %s) "
+            "ON CONFLICT (username) DO NOTHING RETURNING id",
+            (username, password_hash(password)),
+        ).fetchone()
+        if not user:
+            user = conn.execute(
+                "SELECT id FROM users WHERE username = %s", (username,)
+            ).fetchone()
+    memory_files.seed_mood_workspace(user["id"])
+    return user["id"]
 
 
 def authenticate(request: Request):
@@ -178,42 +208,6 @@ def chat(body: ChatInput, user_id=Depends(authenticate)):
         )
         raise HTTPException(503, "Chat service unavailable") from exc
     return {"response": reply, "actions": actions}
-
-
-@app.get("/api/context")
-def list_context(user_id=Depends(authenticate)):
-    with db.connect() as conn:
-        return {
-            kind: [dict(row) for row in conn.execute(
-                f"SELECT id, content FROM {kind} WHERE user_id = %s ORDER BY id DESC LIMIT 100",
-                (user_id,),
-            ).fetchall()]
-            for kind in CONTEXT_KINDS
-        }
-
-
-@app.delete("/api/context/{kind}/{item_id}")
-def delete_context(kind: str, item_id: int, user_id=Depends(authenticate)):
-    if kind not in CONTEXT_KINDS:
-        raise HTTPException(404, "Not found")
-    with db.connect() as conn:
-        conn.execute(f"DELETE FROM {kind} WHERE id = %s AND user_id = %s", (item_id, user_id))
-    return {"ok": True}
-
-
-@app.post("/api/context/{kind}")
-def add_context(kind: str, body: TextInput, user_id=Depends(authenticate)):
-    if kind not in CONTEXT_KINDS:
-        raise HTTPException(404, "Not found")
-    content = body.content.strip()
-    if not content:
-        raise HTTPException(422, "Content cannot be empty")
-    with db.connect() as conn:
-        if kind == "memories":
-            conn.execute("INSERT INTO memories (user_id, content) VALUES (%s, %s)", (user_id, content))
-        else:
-            conn.execute("INSERT INTO skills (user_id, content) VALUES (%s, %s)", (user_id, content))
-    return {"ok": True}
 
 
 def process_image(data, user_id, manual=False):

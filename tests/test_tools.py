@@ -60,10 +60,10 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(len(actions), 2)
         seen = model.bind_tools.return_value.invoke.call_args[0][0]
         self.assertTrue(any("happy (90%)" in str(message.content) for message in seen))
-        with db.connect() as conn:
-            note = conn.execute("SELECT content FROM memories").fetchone()["content"]
-        self.assertIn("Interview on Friday", note)
-        stored = b"".join(path.read_bytes() for path in Path(self.tmp.name).iterdir())
+        memory = (Path(self.tmp.name) / "user-1" / "MEMORY.md").read_text()
+        self.assertIn("Interview on Friday", memory)
+        stored = b"".join(path.read_bytes() for path in Path(self.tmp.name).rglob("*")
+                          if path.is_file())
         self.assertNotIn(FRAME, stored)
 
     def test_no_frame_means_no_classification(self):
@@ -77,7 +77,7 @@ class ToolTests(unittest.TestCase):
         reply, _, _ = self.run_with([call("stay_quiet")], expression="sad")
         self.assertEqual(reply, "")
         self.assertEqual(self.count("messages"), 0)
-        self.assertFalse((Path(self.tmp.name) / "user-1.md").exists())
+        self.assertFalse((Path(self.tmp.name) / "user-1" / "MEMORY.md").exists())
 
     def test_tool_loop_ends_with_a_plain_answer(self):
         with patch("app.agent.ChatOpenAI") as llm, db.connect() as conn:
@@ -99,18 +99,26 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 422)
         run.assert_called_once()
 
-    def test_memories_can_only_be_deleted_by_their_owner(self):
+    def test_legacy_db_context_migrates_to_agent_files_and_api_is_gone(self):
         with db.connect() as conn:
             conn.execute("INSERT INTO memories (user_id, content) VALUES (1, 'likes tea')")
-        main.app.dependency_overrides[main.authenticate] = lambda: 2
-        client = TestClient(main.app)
-        client.delete("/api/context/memories/1")
+            conn.execute("INSERT INTO skills (user_id, content) VALUES "
+                         "(1, 'When I am anxious, offer one tiny step first.')")
+            conn.execute("INSERT INTO memories (user_id, content) VALUES (2, 'not yours')")
+        reply, _, _ = self.run_with([AIMessage(content="Hi")], prompt="hello")
+        self.assertEqual(reply, "Hi")
+        memory = (Path(self.tmp.name) / "user-1" / "MEMORY.md").read_text()
+        self.assertIn("likes tea", memory)
+        self.assertNotIn("not yours", memory)
+        skills = list((Path(self.tmp.name) / "user-1" / "skills").glob("*/SKILL.md"))
+        self.assertEqual(len(skills), 1)
+        self.assertIn("one tiny step", skills[0].read_text())
+        # Migrated rows are moved, not copied; other user's row untouched.
         self.assertEqual(self.count("memories"), 1)
+        self.assertEqual(self.count("skills"), 0)
         main.app.dependency_overrides[main.authenticate] = lambda: 1
-        self.assertEqual(client.get("/api/context").json()["memories"][0]["content"], "likes tea")
-        client.delete("/api/context/memories/1")
-        self.assertEqual(self.count("memories"), 0)
-
+        client = TestClient(main.app)
+        self.assertEqual(client.get("/api/context").status_code, 404)
 
 if __name__ == "__main__":
     unittest.main()

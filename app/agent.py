@@ -1,11 +1,14 @@
 """Rudy: a LangGraph agent with persistent, checkpointed memory.
 
-On an expression trigger Rudy checks what he knows — chat history, saved
-memories/skills, his own memory file, and the recent mood track — and asks
-an informed question instead of a generic check-in.
+Deep-agent pattern in plain LangGraph: Rudy owns his memory and skills
+as files (app/memory_files.py) and manages them through tools —
+remember / recall / forget / learn_skill / read_skill — alongside
+check_expression and stay_quiet. There is no memories/skills UI section;
+the user just talks, and Rudy files things himself.
 
-He has tools: glance at the camera (run the classifier), remember something
-the user told him, and stay quiet when a check-in would be badly timed.
+On an expression trigger Rudy checks what he knows — chat history, his
+memory file, his skill index, and the recent mood track — and asks an
+informed question instead of a generic check-in.
 """
 
 import os
@@ -20,7 +23,7 @@ from langgraph.graph import END, START, StateGraph
 from app import db, detector, memory_files
 from app.trigger import trigger_expressions
 
-MAX_TOOL_ROUNDS = 3
+MAX_TOOL_ROUNDS = 5
 MAX_NOTE_CHARS = 500
 
 
@@ -59,9 +62,22 @@ RUDY_PERSONA = (
     "message. If they say you read them wrong, believe them.\n\n"
     "Your tools: use check_expression when how they look right now would change "
     "your reply (they ask, or their words and mood are unclear), not on every "
-    "message. Call remember, before you reply, whenever they mention something "
-    "you could follow up on later: an upcoming event and its day, a person, a "
-    "goal, a worry, a preference. Do not save what you already know."
+    "message. Your memory and skills are yours to manage — there is no form "
+    "for the user to fill in. Call remember, before you reply, whenever they "
+    "mention something you could follow up on later: an upcoming event and "
+    "its day, a person, a goal, a worry, a preference. Do not save what you "
+    "already know. Use recall when you are unsure what you saved, forget when "
+    "they ask you to forget or correct something, and learn_skill when they "
+    "teach you a recurring way they like things done (a procedure or "
+    "preference for how to help, not a one-off fact). When a skill in your "
+    "index applies, read_skill before following it.\n\n"
+    "Mood guidance is a tool for you, not for the user: whenever an "
+    "expression trigger starts a check-in, or how they seem to feel is "
+    "relevant to your reply, call get_mood_guidance with the detected "
+    "expression and follow it before you respond — decide to use it "
+    "yourself, naturally, without being asked and without announcing "
+    "that you consulted it. (stay_quiet remains an option when the "
+    "guidance or the moment says not to interrupt.)"
 )
 
 
@@ -88,29 +104,63 @@ def build_tools(conn, user_id, frame=None, actions=None, check_in=False):
     @tool
     def remember(note: str) -> str:
         """Save one short, lasting fact the user told you about themselves
-        (people, plans, events, preferences, what helps them). Never save
-        expression guesses, passwords, or keys."""
+        (people, plans, events, preferences, what helps them) to your own
+        memory file. Never save expression guesses, passwords, or keys."""
         note = " ".join(note.split())[:MAX_NOTE_CHARS]
         if not note:
             return "Nothing to save."
-        content = f"[{datetime.now().date().isoformat()}] {note}"
-        exists = conn.execute(
-            "SELECT id FROM memories WHERE user_id = %s AND content = %s",
-            (user_id, content),
-        ).fetchone()
-        if not exists:
-            conn.execute(
-                "INSERT INTO memories (user_id, content) VALUES (%s, %s)", (user_id, content)
-            )
+        if memory_files.remember(user_id, note):
             actions.append(f"Remembered: {note}")
-        return "Saved."
+            return "Saved to your memory file."
+        return "Already in your memory file."
+
+    @tool
+    def recall(query: str = "") -> str:
+        """Search your memory file and skill index. Empty query lists both."""
+        return memory_files.recall(user_id, query)
+
+    @tool
+    def forget(query: str) -> str:
+        """Remove memories matching this text, when the user asks you to
+        forget or correct something you saved."""
+        removed = memory_files.forget(user_id, query)
+        if not removed:
+            return "Nothing in your memory matched that."
+        actions.append(f"Forgot {len(removed)} memor{'y' if len(removed)==1 else 'ies'}")
+        return "Forgot: " + "; ".join(removed)
+
+    @tool
+    def learn_skill(name: str, description: str, instructions: str) -> str:
+        """Save a recurring way the user likes things done as one of your
+        skills (a procedure/preference for how to help), so future-you
+        follows it. Name it briefly; description says when it applies."""
+        slug = memory_files.learn_skill(user_id, name, description, instructions)
+        actions.append(f"Learned a skill: {name}")
+        return f"Skill saved ({slug}). It will be in your index next turn."
+
+    @tool
+    def read_skill(name: str) -> str:
+        """Read the full instructions of one of your skills by name."""
+        text = memory_files.read_skill(user_id, name)
+        return text or "No skill by that name. Use recall to see your index."
+
+    @tool
+    def get_mood_guidance(expression: str) -> str:
+        """How to respond to a detected expression/mood (angry, sad,
+        fear, disgust, surprise, happy, neutral), from your
+        'Responding to moods' skill. Call this yourself, before
+        responding, whenever an expression trigger starts a check-in
+        or their mood is relevant — the user never invokes it."""
+        return memory_files.mood_guidance(user_id, expression)
 
     @tool
     def stay_quiet() -> str:
         """Skip this check-in without saying anything, because now is a bad time."""
         return "Staying quiet."
 
-    tools = [stay_quiet] if check_in else [check_expression, remember]
+    tools = ([get_mood_guidance, stay_quiet] if check_in else
+             [check_expression, get_mood_guidance, remember, recall, forget,
+              learn_skill, read_skill])
     return {item.name: item for item in tools}
 
 
@@ -125,8 +175,10 @@ def respond(state: AgentState, tools=None):
     else:
         messages.append(HumanMessage(content=(
             f"The expression classifier has been predicting '{state['expression']}' "
-            "for several seconds. Check in with one informed question based on "
-            "what you remember. Do not assume the prediction is correct. If this "
+            "for several seconds. First call get_mood_guidance for that "
+            "expression and follow it, then check in with one informed "
+            "question based on what you remember. Do not assume the "
+            "prediction is correct. If this "
             "is a bad moment (you asked recently and they have not answered, or "
             "you are in the middle of something unrelated or delicate), call "
             "stay_quiet instead."
@@ -168,21 +220,13 @@ def _minutes_since(value):
 
 
 def run_agent(conn, user_id, expression="", prompt="", frame=None, actions=None):
-    memories = conn.execute(
-        "SELECT content FROM memories WHERE user_id = %s ORDER BY id DESC LIMIT 50", (user_id,)
-    ).fetchall()
-    skills = conn.execute(
-        "SELECT content FROM skills WHERE user_id = %s ORDER BY id DESC LIMIT 20", (user_id,)
-    ).fetchall()
+    # One-time move of legacy DB memories/skills into Rudy's own files.
+    memory_files.migrate_db_context(conn, user_id)
     history = conn.execute(
         "SELECT role, content, created_at FROM messages WHERE user_id = %s ORDER BY id DESC LIMIT 40",
         (user_id,),
     ).fetchall()
-    context_parts = (
-        [f"Now: {datetime.now():%A %Y-%m-%d %H:%M}"]
-        + [f"Memory: {row['content']}" for row in memories]
-        + [f"Skill: {row['content']}" for row in skills]
-    )
+    context_parts = [f"Now: {datetime.now():%A %Y-%m-%d %H:%M}"]
     if history:
         context_parts.append(
             f"The last chat message was {_minutes_since(history[0]['created_at'])} minutes ago."
@@ -190,10 +234,10 @@ def run_agent(conn, user_id, expression="", prompt="", frame=None, actions=None)
     mood = db.recent_mood_summary(conn, user_id)
     if mood:
         context_parts.append("Mood track: " + mood)
-    file_memory = memory_files.read_memory(user_id)
-    if file_memory:
-        context_parts.append("Your memory file notes:\n" + file_memory)
-    context = "\n".join(context_parts)
+    agent_context = memory_files.context_block(user_id)
+    if agent_context:
+        context_parts.append(agent_context)
+    context = chr(10).join(context_parts)
 
     tools = build_tools(conn, user_id, frame, actions, check_in=not prompt)
     graph = build_graph(db.checkpointer(conn), tools)
