@@ -3,3 +3,7 @@
 __pycache__
 .env
 models
+memory
+rudy.db*
+frontend/node_modules
+frontend/dist

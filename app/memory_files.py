@@ -352,26 +352,31 @@ def _mood_skill_instructions():
 def seed_mood_workspace(user_id):
     """Seed starter MEMORY.md + mood skill, only into an empty workspace.
 
-    Returns True if seeded. Never overwrites: if the memory file has
-    content or any skill exists, the workspace is left exactly as-is, so
-    hand edits (Ijtsi's or Rudy's) always win.
+    Returns True if seeded. Never overwrites existing memory or an
+    existing mood skill; a workspace from before the mood skill existed
+    gains the skill without touching its memory.
     """
     _ensure_workspace(user_id)
-    if read_memory(user_id).strip() or skill_index(user_id):
+    has_memory = bool(read_memory(user_id).strip())
+    has_mood_skill = any(s["slug"] == _slug(MOOD_SKILL_NAME)
+                         for s in skill_index(user_id))
+    if has_memory and has_mood_skill:
         return False
-    memory_path(user_id).write_text(
-        "# Rudy's memory\n\n"
-        "- I notice facial expressions through the camera, with "
-        "permission, and check in when one sticks around.\n"
-        "- Before responding to a detected mood, I consult my "
-        "'Responding to moods' skill (get_mood_guidance tool) myself — "
-        "the user never has to ask me to.\n"
-        "- Expression guesses are uncertain; if I'm told I read them "
-        "wrong, I believe them.\n",
-        encoding="utf-8",
-    )
-    learn_skill(user_id, MOOD_SKILL_NAME, MOOD_SKILL_DESCRIPTION,
-                _mood_skill_instructions())
+    if not has_memory:
+        memory_path(user_id).write_text(
+            "# Rudy's memory\n\n"
+            "- I notice facial expressions through the camera, with "
+            "permission, and check in when one sticks around.\n"
+            "- Before responding to a detected mood, I consult my "
+            "'Responding to moods' skill (get_mood_guidance tool) myself — "
+            "the user never has to ask me to.\n"
+            "- Expression guesses are uncertain; if I'm told I read them "
+            "wrong, I believe them.\n",
+            encoding="utf-8",
+        )
+    if not has_mood_skill:
+        learn_skill(user_id, MOOD_SKILL_NAME, MOOD_SKILL_DESCRIPTION,
+                    _mood_skill_instructions())
     return True
 
 
