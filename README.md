@@ -37,6 +37,11 @@ Docker) is the base; everything below is the agreed POC shape.
   - saved memories/skills the user gives him (database),
   - a memory system of files Rudy saves himself (`memory/user-<id>.md`,
     appended after check-ins, loaded back into context).
+- **Agent tools.** While chatting Rudy can run the expression classifier on
+  the current camera frame (`check_expression`) and save things you tell
+  him (`remember`). On a trigger he may skip the check-in (`stay_quiet`)
+  when the timing is bad. Saved memories are listed on the page and can be
+  deleted there.
 - **Persona.** Rudy is warm, playful, and observant. He openly knows he
   watches expressions. He is not a therapist and not an alarm. Expression
   predictions are uncertain and are not a diagnosis; he never claims to
@@ -49,7 +54,10 @@ Docker) is the base; everything below is the agreed POC shape.
   No face images are ever saved to disk or sent to OpenAI. Stored data is
   expression labels, confidences, timestamps, chat, and memory notes.
   Chat history, saved context, mood summaries, and the triggering
-  expression are sent to OpenAI when Rudy responds.
+  expression are sent to OpenAI when Rudy responds. While the camera is
+  live, each chat message also carries one frame to the local backend; it
+  stays in memory for that request, is classified only if Rudy decides to
+  look, and only the resulting label goes to OpenAI.
 - **Camera sources.** v1 is the browser webcam (`getUserMedia`). The
   camera source is a swappable module (`app/camera.py`): a future
   server-side source (RTSP camera, or the Z-IOT camera via a local

@@ -50,6 +50,15 @@ const json = (body) => ({
   body: JSON.stringify(body),
 });
 
+function captureFrame(video) {
+  if (!video || !video.videoWidth) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = FRAME_WIDTH;
+  canvas.height = Math.round((video.videoHeight / video.videoWidth) * FRAME_WIDTH);
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
 function RudyFace({ size = "" }) {
   return (
     <div className={`rudy-face ${size}`} aria-hidden="true">
@@ -84,6 +93,8 @@ export default function App() {
   const [contextText, setContextText] = useState("");
   const [contextKind, setContextKind] = useState("memories");
   const [contextStatus, setContextStatus] = useState("");
+  const [saved, setSaved] = useState({ memories: [], skills: [] });
+  const [replyNotes, setReplyNotes] = useState(() => new Map());
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -104,6 +115,14 @@ export default function App() {
       setMood(await api("/api/mood"));
     } catch {
       /* mood strip is decorative; never block the page on it */
+    }
+  }, []);
+
+  const loadMemories = useCallback(async () => {
+    try {
+      setSaved(await api("/api/context"));
+    } catch {
+      /* the list is secondary; never block the page on it */
     }
   }, []);
 
@@ -155,10 +174,7 @@ export default function App() {
     if (!video || !video.videoWidth || busyRef.current) return;
     busyRef.current = true;
     try {
-      const canvas = document.createElement("canvas");
-      canvas.width = FRAME_WIDTH;
-      canvas.height = Math.round((video.videoHeight / video.videoWidth) * FRAME_WIDTH);
-      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      const canvas = captureFrame(video);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
       if (!blob) return;
       const result = await api(`/api/expression${manual ? "?manual=true" : ""}`, {
@@ -267,6 +283,10 @@ export default function App() {
     }
   }, [session, startCamera]);
 
+  useEffect(() => {
+    if (session === "in") loadMemories();
+  }, [session, loadMemories]);
+
   // If the <video> mounts after the stream arrived, attach it then.
   useEffect(() => {
     if (camera === "live" && videoRef.current && streamRef.current &&
@@ -292,6 +312,8 @@ export default function App() {
     try { await api("/api/logout", { method: "POST" }); } catch { /* already out */ }
     setMessages([]);
     setMood([]);
+    setSaved({ memories: [], skills: [] });
+    setReplyNotes(new Map());
     setSession("out");
   }
 
@@ -325,7 +347,14 @@ export default function App() {
     setDraft("");
     setMessages((prev) => [...prev, { role: "user", content, pending: true }]);
     try {
-      await api("/api/chat", json({ content }));
+      // Only attach a frame while the camera is live; Rudy decides whether to look.
+      const canvas = streamRef.current ? captureFrame(videoRef.current) : null;
+      const frame = canvas ? canvas.toDataURL("image/jpeg", 0.8).split(",")[1] : null;
+      const result = await api("/api/chat", json({ content, frame }));
+      if (result.actions.length) {
+        setReplyNotes((prev) => new Map(prev).set(result.response, result.actions));
+        loadMemories();
+      }
       await loadMessages();
     } catch (error) {
       setChatError(`That didn't go through (${error.message}). Your message is back in the box.`);
@@ -343,11 +372,21 @@ export default function App() {
     try {
       await api(`/api/context/${contextKind}`, json({ content: contextText.trim() }));
       setContextText("");
+      loadMemories();
       setContextStatus(
         contextKind === "memories"
           ? "Saved. Rudy will remember that."
           : "Saved. Rudy will keep that skill in mind.",
       );
+    } catch (error) {
+      setContextStatus(error.message);
+    }
+  }
+
+  async function forget(kind, id) {
+    try {
+      await api(`/api/context/${kind}/${id}`, { method: "DELETE" });
+      await loadMemories();
     } catch (error) {
       setContextStatus(error.message);
     }
@@ -533,14 +572,6 @@ export default function App() {
                           <span className="swatch"
                             style={{ background: metaFor(display.expression).color }} />
                           <span className="label">{display.expression}</span>
-                          <span className="pct">{Math.round(display.confidence * 100)}%</span>
-                        </div>
-                        <div className="confidence-track" aria-hidden="true">
-                          <div className="confidence-fill"
-                            style={{
-                              width: `${Math.max(4, Math.round(display.confidence * 100))}%`,
-                              background: metaFor(display.expression).color,
-                            }} />
                         </div>
                         <div className="hint">
                           {metaFor(display.expression).note || "Rudy's best guess, not a diagnosis"}
@@ -577,54 +608,57 @@ export default function App() {
             </div>
 
             <p className="privacy-note">
-              A small frame is analyzed about once a second on this machine.
-              Images are never saved or sent to OpenAI — only expression
-              numbers are stored. Predictions can be wrong; Rudy knows that.
+              A small frame is analyzed about once a second on this machine,
+              and Rudy may glance at one while you chat. Images are never saved
+              or sent to OpenAI — only expression labels and numbers.
+              Predictions can be wrong; Rudy knows that.
             </p>
-          </section>
-
-          <section className="card" aria-label="Recent mood">
-            <h2>Lately, in expressions</h2>
-            <p className="sub">
-              Your most recent reads, oldest to newest. Taller means Rudy was
-              surer; outlined bars are moments he checked in.
-            </p>
-            <div className="mood-strip">
-              {mood.length === 0 ? (
-                <p className="mood-empty">
-                  Nothing yet — once the camera has watched a little, your
-                  expression trail will grow here.
-                </p>
-              ) : (
-                mood.slice(-56).map((event, i) => (
-                  <div key={i}
-                    className={`mood-bar${event.triggered ? " triggered" : ""}`}
-                    title={`${event.expression} · ${Math.round((event.confidence || 0) * 100)}%${event.triggered ? " · Rudy checked in" : ""}`}
-                    style={{
-                      height: `${Math.max(12, Math.round((event.confidence || 0) * 100))}%`,
-                      background: metaFor(event.expression).color,
-                    }} />
-                ))
-              )}
-            </div>
-            {moodSummary.length > 0 && (
-              <div className="mood-legend">
-                {moodSummary.map(([expression, count]) => (
-                  <span className="item" key={expression}>
-                    <span className="swatch" style={{ background: metaFor(expression).color }} />
-                    {expression} · {count}
-                  </span>
-                ))}
-              </div>
-            )}
           </section>
 
           <details className="card settings">
-            <summary>Things Rudy should remember</summary>
+            <summary>Lately, in expressions</summary>
             <div className="settings-body">
               <p className="sub">
-                Memories and skills you save here are included in Rudy's
-                context, so his check-ins can actually be informed.
+                Your most recent reads, oldest to newest. Taller means Rudy was
+                surer; outlined bars are check-in moments.
+              </p>
+              <div className="mood-strip">
+                {mood.length === 0 ? (
+                  <p className="mood-empty">
+                    Nothing yet — once the camera has watched a little, your
+                    expression trail will grow here.
+                  </p>
+                ) : (
+                  mood.slice(-56).map((event, i) => (
+                    <div key={i}
+                      className={`mood-bar${event.triggered ? " triggered" : ""}`}
+                      title={`${event.expression} · ${Math.round((event.confidence || 0) * 100)}%${event.triggered ? " · check-in moment" : ""}`}
+                      style={{
+                        height: `${Math.max(12, Math.round((event.confidence || 0) * 100))}%`,
+                        background: metaFor(event.expression).color,
+                      }} />
+                  ))
+                )}
+              </div>
+              {moodSummary.length > 0 && (
+                <div className="mood-legend">
+                  {moodSummary.map(([expression, count]) => (
+                    <span className="item" key={expression}>
+                      <span className="swatch" style={{ background: metaFor(expression).color }} />
+                      {expression} · {count}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </details>
+
+          <details className="card settings">
+            <summary>What Rudy remembers</summary>
+            <div className="settings-body">
+              <p className="sub">
+                Rudy saves things you tell him, and you can add your own. Delete
+                anything you would rather he forgot.
               </p>
               {contextStatus && (
                 <div className={`notice ${contextStatus.startsWith("Saved") ? "good" : "error"}`}
@@ -652,6 +686,19 @@ export default function App() {
                   </button>
                 </div>
               </form>
+              <ul className="memory-list">
+                {["memories", "skills"].flatMap((kind) =>
+                  saved[kind].map((entry) => (
+                    <li key={`${kind}-${entry.id}`}>
+                      <span>{kind === "skills" ? "Skill: " : ""}{entry.content}</span>
+                      <button type="button" className="btn btn-ghost btn-small"
+                        onClick={() => forget(kind, entry.id)}>
+                        Forget
+                      </button>
+                    </li>
+                  )),
+                )}
+              </ul>
             </div>
           </details>
         </div>
@@ -690,6 +737,9 @@ export default function App() {
                         <div className="checkin-tag">✦ Rudy noticed something</div>
                       )}
                       {m.content}
+                      {!mine && replyNotes.has(m.content) && (
+                        <div className="bubble-note">{replyNotes.get(m.content).join(" · ")}</div>
+                      )}
                     </div>
                   </div>
                 );

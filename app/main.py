@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import logging
@@ -48,6 +49,14 @@ class Credentials(BaseModel):
 
 class TextInput(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
+
+
+class ChatInput(TextInput):
+    # Current camera frame (base64 JPEG), held in memory for this request only.
+    frame: str | None = Field(default=None, max_length=MAX_IMAGE_BYTES * 4 // 3 + 4)
+
+
+CONTEXT_KINDS = ("memories", "skills")
 
 
 def password_hash(password, salt=None):
@@ -149,13 +158,18 @@ def messages(user_id=Depends(authenticate)):
 
 
 @app.post("/api/chat")
-def chat(body: TextInput, user_id=Depends(authenticate)):
+def chat(body: ChatInput, user_id=Depends(authenticate)):
     prompt = body.content.strip()
     if not prompt:
         raise HTTPException(422, "Message cannot be empty")
     try:
+        frame = base64.b64decode(body.frame, validate=True) if body.frame else None
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid camera frame") from exc
+    actions = []
+    try:
         with db.connect() as conn:
-            reply = agent.run_agent(conn, user_id, prompt=prompt)
+            reply = agent.run_agent(conn, user_id, prompt=prompt, frame=frame, actions=actions)
     except Exception as exc:
         status = getattr(exc, "status_code", None)
         logger.error(
@@ -163,12 +177,33 @@ def chat(body: TextInput, user_id=Depends(authenticate)):
             type(exc).__name__, status if type(status) is int else "unavailable",
         )
         raise HTTPException(503, "Chat service unavailable") from exc
-    return {"response": reply}
+    return {"response": reply, "actions": actions}
+
+
+@app.get("/api/context")
+def list_context(user_id=Depends(authenticate)):
+    with db.connect() as conn:
+        return {
+            kind: [dict(row) for row in conn.execute(
+                f"SELECT id, content FROM {kind} WHERE user_id = %s ORDER BY id DESC LIMIT 100",
+                (user_id,),
+            ).fetchall()]
+            for kind in CONTEXT_KINDS
+        }
+
+
+@app.delete("/api/context/{kind}/{item_id}")
+def delete_context(kind: str, item_id: int, user_id=Depends(authenticate)):
+    if kind not in CONTEXT_KINDS:
+        raise HTTPException(404, "Not found")
+    with db.connect() as conn:
+        conn.execute(f"DELETE FROM {kind} WHERE id = %s AND user_id = %s", (item_id, user_id))
+    return {"ok": True}
 
 
 @app.post("/api/context/{kind}")
 def add_context(kind: str, body: TextInput, user_id=Depends(authenticate)):
-    if kind not in {"memories", "skills"}:
+    if kind not in CONTEXT_KINDS:
         raise HTTPException(404, "Not found")
     content = body.content.strip()
     if not content:

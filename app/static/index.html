@@ -33,7 +33,7 @@
     .btn-primary{background:linear-gradient(135deg,var(--coral),#d14e33);color:#fff8f2;box-shadow:0 10px 22px rgba(226,96,63,.35)}
     .btn-plum{background:var(--plum);color:#fdf0e6}.btn-ghost{background:var(--card);border-color:var(--line);color:var(--ink-soft)}
     .btn-small{padding:7px 14px;font-size:.9rem}.btn:disabled{opacity:.55;cursor:not-allowed}
-    .layout{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:22px;align-items:start}
+    .layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:22px;align-items:start}
     .column{display:flex;flex-direction:column;gap:22px;min-width:0}
     .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:22px}
     .card h2{margin:0 0 4px;font-size:1.12rem;color:var(--plum-deep)}.sub{margin:0 0 16px;color:var(--ink-soft);font-size:.92rem;line-height:1.45}
@@ -47,9 +47,7 @@
     .expression-overlay{position:absolute;left:16px;right:16px;bottom:16px;padding-right:148px;pointer-events:none}
     .expression-chip{background:rgba(255,250,242,.94);border-radius:16px;padding:11px 16px 13px;min-width:190px;max-width:280px;box-shadow:0 10px 26px rgba(20,6,16,.35)}
     .label-row{display:flex;align-items:baseline;gap:9px}.swatch{width:11px;height:11px;border-radius:50%;align-self:center}
-    .label{font-size:1.22rem;font-weight:750;text-transform:capitalize;color:var(--plum-deep)}.pct{color:var(--ink-soft);font-weight:650}
-    .confidence-track{margin-top:8px;height:7px;border-radius:999px;background:#efdfca;overflow:hidden}
-    .confidence-fill{height:100%;border-radius:999px;transition:width .7s ease,background .4s ease}
+    .label{font-size:1.22rem;font-weight:750;text-transform:capitalize;color:var(--plum-deep)}
     .hint{margin-top:7px;font-size:.8rem;color:var(--ink-soft)}
     .pet-corner{position:absolute;right:10px;bottom:8px;z-index:3}
     .camera-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px}
@@ -67,10 +65,14 @@
     .field{display:flex;flex-direction:column;gap:7px}.field label{font-size:.88rem;font-weight:650;color:var(--ink-soft)}
     .field input,.field select,.field textarea{border:1px solid var(--line);border-radius:13px;padding:11px 14px;background:#fff;width:100%}
     .field input:focus,.field select:focus,.field textarea:focus{outline:none;border-color:#d9b98f;box-shadow:0 0 0 3px rgba(226,96,63,.18)}
-    .chat-card{display:flex;flex-direction:column;padding:0;overflow:hidden}
+    .chat-card{display:flex;flex-direction:column;padding:0;overflow:hidden;order:-1;height:calc(100vh - 150px);min-height:520px;position:sticky;top:20px}
     .chat-head{display:flex;align-items:center;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fffaf1,var(--card))}
     .chat-head h2{margin:0}.chat-head .sub{margin:2px 0 0}
-    .messages{flex:1;overflow-y:auto;padding:20px 22px;display:flex;flex-direction:column;gap:14px;min-height:320px;max-height:min(58vh,560px)}
+    .messages{flex:1;overflow-y:auto;padding:20px 22px;display:flex;flex-direction:column;gap:14px;min-height:0}
+    .bubble-note{margin-top:7px;font-size:.78rem;color:var(--ink-soft);font-style:italic}.bubble.pending{opacity:.75}
+    .typing{color:var(--ink-soft);font-style:italic}
+    .memory-list{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+    .memory-list li{display:flex;gap:10px;align-items:flex-start;font-size:.9rem;line-height:1.45;overflow-wrap:anywhere}.memory-list span{flex:1;min-width:0}
     .msg-row{display:flex;gap:10px;align-items:flex-end}.msg-row.mine{flex-direction:row-reverse}.avatar-slot{flex:none;width:34px}
     .bubble{max-width:82%;padding:11px 15px;border-radius:18px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.98rem}
     .msg-row.theirs .bubble{background:#f7ecdc;border:1px solid var(--line);border-bottom-left-radius:6px}
@@ -88,7 +90,7 @@
     .auth-tabs button.active{background:var(--plum);color:#fdf0e6}
     .auth-form{display:flex;flex-direction:column;gap:16px;text-align:left}.auth-form .btn{width:100%;padding:13px 20px}
     .auth-foot{margin:20px 0 0;font-size:.85rem;color:var(--ink-soft);line-height:1.55}
-    @media(max-width:920px){.layout{grid-template-columns:1fr}.messages{max-height:52vh;min-height:260px}.shell{padding:20px 14px 36px}.brand p{display:none}}
+    @media(max-width:920px){.layout{grid-template-columns:1fr}.chat-card{height:auto;position:static}.messages{max-height:52vh;min-height:260px}.shell{padding:20px 14px 36px}.brand p{display:none}}
     @media(max-width:640px){.expression-overlay{padding-right:104px}.expression-chip{min-width:0}}
     /* --- Mote the pet (mirrors frontend/src/pet.css) --- */
     /* Mote, Rudy's tiny pet. Pure CSS/SVG, driven by expression + confidence.
@@ -531,8 +533,7 @@
     </figure></div>
             <div class="expression-overlay" id="expression-overlay" hidden>
               <div class="expression-chip">
-                <div class="label-row"><span class="swatch" id="chip-swatch"></span><span class="label" id="chip-label">Looking…</span><span class="pct" id="chip-pct"></span></div>
-                <div class="confidence-track"><div class="confidence-fill" id="chip-fill" style="width:4%"></div></div>
+                <div class="label-row"><span class="swatch" id="chip-swatch"></span><span class="label" id="chip-label">Looking…</span></div>
                 <div class="hint" id="chip-hint">First read takes a second or two.</div>
               </div>
             </div>
@@ -543,20 +544,22 @@
             <div class="spacer"></div>
             <span class="pill">🔒 frames never saved</span>
           </div>
-          <p class="privacy-note">A small frame is analyzed about once a second on this machine. Images are never saved or sent to OpenAI — only expression numbers are stored. Predictions can be wrong; Rudy knows that.</p>
-        </section>
-
-        <section class="card" aria-label="Recent mood">
-          <h2>Lately, in expressions</h2>
-          <p class="sub">Your most recent reads, oldest to newest. Taller means Rudy was surer; outlined bars are moments he checked in.</p>
-          <div class="mood-strip" id="mood-strip"><p class="mood-empty">Nothing yet — once the camera has watched a little, your expression trail will grow here.</p></div>
-          <div class="mood-legend" id="mood-legend"></div>
+          <p class="privacy-note">A small frame is analyzed about once a second on this machine, and Rudy may glance at one while you chat. Images are never saved or sent to OpenAI — only expression labels and numbers. Predictions can be wrong; Rudy knows that.</p>
         </section>
 
         <details class="card settings">
-          <summary>Things Rudy should remember</summary>
+          <summary>Lately, in expressions</summary>
           <div class="settings-body">
-            <p class="sub">Memories and skills you save here are included in Rudy's context, so his check-ins can actually be informed.</p>
+            <p class="sub">Your most recent reads, oldest to newest. Taller means Rudy was surer; outlined bars are check-in moments.</p>
+            <div class="mood-strip" id="mood-strip"><p class="mood-empty">Nothing yet — once the camera has watched a little, your expression trail will grow here.</p></div>
+            <div class="mood-legend" id="mood-legend"></div>
+          </div>
+        </details>
+
+        <details class="card settings">
+          <summary>What Rudy remembers</summary>
+          <div class="settings-body">
+            <p class="sub">Rudy saves things you tell him, and you can add your own. Delete anything you would rather he forgot.</p>
             <div class="notice good" id="context-status" role="status" hidden></div>
             <form id="context-form" style="display:flex;flex-direction:column;gap:10px">
               <div class="field"><label for="context-text">Memory or skill</label>
@@ -567,6 +570,7 @@
                 <button class="btn btn-plum" style="align-self:flex-end">Save for Rudy</button>
               </div>
             </form>
+            <ul class="memory-list" id="memory-list"></ul>
           </div>
         </details>
       </div>
@@ -603,6 +607,8 @@
     let errorStreak = 0;
     const smooth = {expression:null, confidence:0, candidate:null, count:0};
     const checkIns = new Set();
+    const replyNotes = new Map();
+    let shownMessages = [], pendingText = null;
 
     async function api(path, options = {}) {
       const response = await fetch(path, options);
@@ -621,6 +627,8 @@
     }
 
     function renderMessages(messages) {
+      shownMessages = messages;
+      if (pendingText !== null) messages = messages.concat({role:"user", content:pendingText, pending:true});
       const box = $("messages"); box.replaceChildren();
       if (!messages.length) {
         const empty = document.createElement("div"); empty.className = "chat-empty";
@@ -644,11 +652,49 @@
           tag.textContent = "✦ Rudy noticed something"; bubble.appendChild(tag);
         }
         bubble.appendChild(document.createTextNode(m.content));
+        if (m.pending) bubble.classList.add("pending");
+        if (!mine && replyNotes.has(m.content)) {
+          const note = document.createElement("div"); note.className = "bubble-note";
+          note.textContent = replyNotes.get(m.content).join(" · "); bubble.appendChild(note);
+        }
         row.appendChild(bubble); box.appendChild(row);
+      }
+      if (pendingText !== null) {
+        const typing = document.createElement("div"); typing.className = "typing";
+        typing.textContent = "Rudy is thinking…"; box.appendChild(typing);
       }
       box.scrollTop = box.scrollHeight;
     }
     async function loadMessages() { renderMessages(await api("/api/messages")); }
+
+    async function loadMemories() {
+      let context; try { context = await api("/api/context"); } catch { return; }
+      const list = $("memory-list"); list.replaceChildren();
+      for (const kind of ["memories", "skills"]) {
+        for (const entry of context[kind]) {
+          const item = document.createElement("li");
+          const text = document.createElement("span");
+          text.textContent = (kind === "skills" ? "Skill: " : "") + entry.content;
+          const remove = document.createElement("button");
+          remove.type = "button"; remove.className = "btn btn-ghost btn-small"; remove.textContent = "Forget";
+          remove.onclick = async () => {
+            try { await api("/api/context/" + kind + "/" + entry.id, {method:"DELETE"}); await loadMemories(); }
+            catch (error) { $("context-status").className = "notice error"; $("context-status").hidden = false; $("context-status").textContent = error.message; }
+          };
+          item.append(text, remove); list.appendChild(item);
+        }
+      }
+    }
+
+    function captureFrame() {
+      const video = $("video");
+      if (!stream || !video.videoWidth) return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = Math.round(video.videoHeight / video.videoWidth * 320);
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    }
 
     async function loadMood() {
       let mood; try { mood = await api("/api/mood"); } catch { return; }
@@ -718,14 +764,11 @@
     }
 
     async function analyze(manual) {
-      const video = $("video");
-      if (!video.videoWidth || busy) return;
+      if (!$("video").videoWidth || busy) return;
       busy = true;
       try {
-        const canvas = document.createElement("canvas");
-        canvas.width = 320;
-        canvas.height = Math.round(video.videoHeight / video.videoWidth * 320);
-        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+        const canvas = captureFrame();
+        if (!canvas) return;
         const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", .8));
         if (!blob) return;
         const result = await api("/api/expression" + (manual ? "?manual=true" : ""),
@@ -744,9 +787,6 @@
         const [color, note] = meta(smooth.expression);
         $("chip-swatch").style.background = color;
         $("chip-label").textContent = smooth.expression;
-        $("chip-pct").textContent = Math.round(smooth.confidence*100) + "%";
-        $("chip-fill").style.width = Math.max(4, Math.round(smooth.confidence*100)) + "%";
-        $("chip-fill").style.background = color;
         $("chip-hint").textContent = note;
         setPet(smooth.expression, smooth.confidence, true);
         if (result.triggered && result.response) {
@@ -785,6 +825,7 @@
     function enterApp() {
       $("auth-wrap").hidden = true; $("app").hidden = false;
       loadMood();
+      loadMemories();
       setInterval(loadMood, 20000);
       // Camera starts once, automatically — one prompt at the beginning.
       if (!cameraStarted) { cameraStarted = true; startCamera(); }
@@ -792,6 +833,7 @@
     function signOutUI() {
       stopStream(); cameraStarted = false;
       smooth.expression = null; smooth.confidence = 0;
+      replyNotes.clear(); $("memory-list").replaceChildren();
       $("app").hidden = true; $("auth-wrap").hidden = false;
       setCameraUI("idle", "");
     }
@@ -827,12 +869,17 @@
     $("capture").onclick = () => analyze(true);
     $("chat-form").onsubmit = async event => {
       event.preventDefault();
-      const content = $("draft").value.trim(); if (!content) return;
+      const content = $("draft").value.trim(); if (!content || $("send").disabled) return;
       $("send").disabled = true; $("chat-error").hidden = true; $("draft").value = "";
+      pendingText = content; renderMessages(shownMessages);
       try {
-        await api("/api/chat", json({content}));
+        const frame = captureFrame()?.toDataURL("image/jpeg", .8).split(",")[1] ?? null;
+        const result = await api("/api/chat", json({content, frame}));
+        if (result.actions.length) { replyNotes.set(result.response, result.actions); loadMemories(); }
+        pendingText = null;
         await loadMessages();
       } catch (error) {
+        pendingText = null; renderMessages(shownMessages);
         $("chat-error").hidden = false;
         $("chat-error").textContent = "That didn't go through (" + error.message + "). Your message is back in the box.";
         $("draft").value = content;
@@ -848,6 +895,7 @@
       try {
         await api("/api/context/" + $("context-kind").value, json({content:$("context-text").value.trim()}));
         $("context-text").value = "";
+        loadMemories();
         status.className = "notice good"; status.hidden = false;
         status.textContent = $("context-kind").value === "memories" ? "Saved. Rudy will remember that." : "Saved. Rudy will keep that skill in mind.";
       } catch (error) {

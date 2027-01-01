@@ -29,7 +29,8 @@ def _sqlite_path(url):
         return rest[3:]
     if rest.startswith("///"):
         rest = rest[3:]
-        return rest if rest.startswith((".", "/")) else f"./{rest}"
+        # os.path.isabs also recognizes Windows drive paths (C:\...).
+        return rest if rest.startswith((".", "/")) or os.path.isabs(rest) else f"./{rest}"
     return rest or "./rudy.db"
 
 
